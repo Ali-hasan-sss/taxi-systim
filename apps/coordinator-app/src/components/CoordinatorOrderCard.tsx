@@ -672,6 +672,7 @@ export function CoordinatorOrderCard({
           {STATUS_AR[item.status] ?? item.status}
         </Text>
         <Text style={styles.badge}>{BROADCAST_AR[item.broadcastTarget] ?? item.broadcastTarget}</Text>
+        <Text style={styles.badge}>{item.vehicleCondition === "OLD" ? "قديمة" : "جديدة"}</Text>
         <Text style={styles.badge}>
           {VEHICLE_REQ_AR[item.vehicleRequirement ?? "ANY"] ?? (item.vehicleRequirement ?? "ANY")}
         </Text>

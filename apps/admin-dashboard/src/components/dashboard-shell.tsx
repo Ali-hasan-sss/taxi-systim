@@ -3,6 +3,7 @@
 import { usePathname } from "next/navigation";
 import { DashboardSidebar } from "./dashboard-sidebar";
 import { DashboardNavbar } from "./dashboard-navbar";
+import { CaptureAlertsBanner } from "./capture-alerts-banner";
 
 const titles: Record<string, { title: string; subtitle?: string }> = {
   "/": { title: "لوحة التحكم", subtitle: "نظرة عامة على العمليات والأداء" },
@@ -54,6 +55,7 @@ export const DashboardShell = ({ children }: { children: React.ReactNode }) => {
       <DashboardSidebar />
       <div className="dashboard-layout__main">
         <DashboardNavbar title={meta.title} subtitle={meta.subtitle} />
+        <CaptureAlertsBanner />
         <div className={`dashboard-content${isImmersivePage ? " dashboard-content--immersive" : ""}`}>{children}</div>
       </div>
     </div>

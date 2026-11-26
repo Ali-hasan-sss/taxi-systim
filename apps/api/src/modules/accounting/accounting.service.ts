@@ -411,6 +411,12 @@ export async function applyDriverFineInTransaction(
     (await tx.driverBalance.findUnique({ where: { driverId: opts.driverId } })) ??
     (await tx.driverBalance.create({ data: { driverId: opts.driverId } }));
 
+  const before = toNum(currentBalance.remainingDebt);
+  const mode = await getCommissionPaymentMode(tx);
+  const credit = mode === "PREPAID" && before < 0 ? roundMoney(-before) : 0;
+  const coveredFromBalance = mode === "PREPAID" ? roundMoney(Math.min(amount, credit)) : 0;
+  const remainderDebt = mode === "PREPAID" ? roundMoney(amount - coveredFromBalance) : 0;
+
   await tx.financialTransaction.create({
     data: {
       driverId: opts.driverId,
@@ -421,7 +427,7 @@ export async function applyDriverFineInTransaction(
     }
   });
 
-  const remainingDebt = roundMoney(toNum(currentBalance.remainingDebt) + amount);
+  const remainingDebt = roundMoney(before + amount);
   await tx.driverBalance.update({
     where: { driverId: opts.driverId },
     data: {
@@ -432,7 +438,7 @@ export async function applyDriverFineInTransaction(
 
   await settleDriverCoveredLedgers(tx, opts.driverId, remainingDebt, opts.createdByUserId);
 
-  return { driverId: opts.driverId, amount };
+  return { driverId: opts.driverId, amount, coveredFromBalance, remainderDebt };
 }
 
 export async function applyDriverDeductionInTransaction(
@@ -1216,7 +1222,8 @@ async function setUnpaidExtraDebtsToAmount(
   tx: PrismaTx,
   driverId: string,
   extraTarget: number,
-  adminUserId?: string | null
+  adminUserId?: string | null,
+  reasonLabel = "باقي من الرصيد"
 ) {
   const target = roundMoney(extraTarget);
   const unpaid = await loadUnpaidDriverExtraDebts(tx, driverId);
@@ -1236,7 +1243,7 @@ async function setUnpaidExtraDebtsToAmount(
   const previousReason = keeper ? parseExtraDebtReason(keeper.notes) : "";
   const reason =
     !previousReason || previousReason === "—" || previousReason.startsWith("باقي من الدين")
-      ? "باقي من الرصيد"
+      ? reasonLabel
       : previousReason;
   const notes = extraDebtNotes(reason, true);
 
@@ -1312,7 +1319,13 @@ export async function settleDriverCoveredLedgers(
       remainingDebt > 0 ? "تحويل باقي الخصم إلى دين" : "تسديد خصم سائق من الرصيد"
     );
     const extraTarget = remainingDebt > 0 ? roundMoney(remainingDebt) : 0;
-    await setUnpaidExtraDebtsToAmount(tx, driverId, extraTarget, adminUserId);
+    await setUnpaidExtraDebtsToAmount(
+      tx,
+      driverId,
+      extraTarget,
+      adminUserId,
+      unpaidFines.length > 0 ? "باقي غرامة" : "باقي من الرصيد"
+    );
     return;
   }
 
@@ -1866,7 +1879,7 @@ export const accountingService = {
       });
     });
     scheduleDriverDebtWorkSync(driverId);
-    notifyDriverFine(driverId, amount);
+    notifyDriverFine(driverId, amount, result.remainderDebt);
     return result;
   },
 
@@ -3840,7 +3853,10 @@ export const accountingService = {
         (await tx.driverBalance.findUnique({ where: { driverId } })) ??
         (await tx.driverBalance.create({ data: { driverId } }));
 
-      const nextDebt = roundMoney(toNum(currentBalance.remainingDebt) - amount);
+      const before = toNum(currentBalance.remainingDebt);
+      const debtBefore = before > 0 ? roundMoney(before) : 0;
+      const nextDebt = roundMoney(before - amount);
+      const debtPaid = roundMoney(Math.min(amount, debtBefore));
       await tx.financialTransaction.create({
         data: {
           driverId,
@@ -3863,12 +3879,13 @@ export const accountingService = {
       return {
         driverId,
         amount: amount.toFixed(2),
+        debtPaid: debtPaid.toFixed(2),
         remainingDebt: nextDebt.toFixed(2),
         prepaidCredit: (nextDebt < 0 ? -nextDebt : 0).toFixed(2)
       };
     });
     scheduleDriverDebtWorkSync(driverId, "topup");
-    notifyDriverPrepaidTopup(driverId, amount);
+    notifyDriverPrepaidTopup(driverId, amount, Number(result.debtPaid), Number(result.prepaidCredit));
     return result;
   },
 
@@ -4108,5 +4125,117 @@ export const accountingService = {
       filename: `ديون-ومستحقات-${stamp}.xlsx`,
       buffer
     };
+  },
+
+  async listPrepaidTopups(
+    opts: { driverId?: string | null; from?: string | null; to?: string | null },
+    unbounded = false
+  ) {
+    if (opts.driverId) {
+      const driver = await prisma.driver.findUnique({ where: { id: opts.driverId }, select: { id: true } });
+      if (!driver) throw new AppError("السائق غير موجود", 404);
+    }
+    const from = opts.from?.trim() || opts.to?.trim() || undefined;
+    const to = opts.to?.trim() || from;
+    const range = from && to ? syriaDayRangeUtc(from, to) : null;
+    const where = {
+      type: FinancialTransactionType.PREPAID_TOPUP,
+      ...(opts.driverId ? { driverId: opts.driverId } : {}),
+      ...(range ? { createdAt: { gte: range.from, lt: range.toExclusive } } : {})
+    };
+    const [rows, aggregate] = await Promise.all([
+      prisma.financialTransaction.findMany({
+        where,
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        ...(unbounded ? {} : { take: 1000 }),
+        select: {
+          id: true,
+          amount: true,
+          notes: true,
+          createdAt: true,
+          createdByUserId: true,
+          driver: { select: { user: { select: { fullName: true, phone: true } } } }
+        }
+      }),
+      prisma.financialTransaction.aggregate({
+        where,
+        _sum: { amount: true },
+        _count: { _all: true }
+      })
+    ]);
+    const creatorIds = [...new Set(rows.map((row) => row.createdByUserId).filter((id): id is string => !!id))];
+    const creators =
+      creatorIds.length > 0
+        ? await prisma.user.findMany({
+            where: { id: { in: creatorIds } },
+            select: { id: true, fullName: true }
+          })
+        : [];
+    const creatorById = new Map(creators.map((user) => [user.id, user.fullName]));
+    return {
+      from: from ?? null,
+      to: to ?? null,
+      count: aggregate._count._all,
+      totalAmount: toNum(aggregate._sum.amount ?? new Prisma.Decimal(0)).toFixed(2),
+      rows: rows.map((row) => ({
+        id: row.id,
+        amount: row.amount.toString(),
+        notes: prepaidTopupNote(row.notes),
+        createdAt: row.createdAt.toISOString(),
+        createdByName: row.createdByUserId ? creatorById.get(row.createdByUserId) ?? null : null,
+        driverName: row.driver.user.fullName?.trim() || "—",
+        driverPhone: row.driver.user.phone
+      }))
+    };
+  },
+
+  async buildPrepaidTopupsExportXlsx(opts: { driverId?: string | null; from?: string | null; to?: string | null }) {
+    const data = await this.listPrepaidTopups(opts, true);
+    const workbook = new ExcelJS.Workbook();
+    workbook.creator = "Taxi Office Admin";
+    workbook.created = new Date();
+    workbook.modified = new Date();
+    const sheet = workbook.addWorksheet("سجل الشحن", {
+      views: [{ rightToLeft: true, state: "frozen", ySplit: 4 }]
+    });
+    sheet.columns = [
+      { header: "التاريخ", key: "createdAt", width: 22 },
+      { header: "السائق", key: "driverName", width: 24 },
+      { header: "الهاتف", key: "driverPhone", width: 16 },
+      { header: "المبلغ", key: "amount", width: 14 },
+      { header: "الملاحظة", key: "notes", width: 28 },
+      { header: "سجّله", key: "createdByName", width: 22 }
+    ];
+    sheet.mergeCells("A1:F1");
+    sheet.getCell("A1").value = "سجل شحن الرصيد المسبق";
+    sheet.getCell("A1").font = { bold: true, size: 16 };
+    sheet.mergeCells("A2:F2");
+    sheet.getCell("A2").value =
+      data.from && data.to ? `الفترة: ${data.from} إلى ${data.to}` : "الفترة: كل السجل";
+    sheet.mergeCells("A3:F3");
+    sheet.getCell("A3").value = `عدد العمليات ${data.count} · المجموع ${data.totalAmount} ل.س`;
+    sheet.getRow(4).values = sheet.columns.map((col) => (typeof col.header === "string" ? col.header : ""));
+    sheet.getRow(4).font = { bold: true };
+    for (const row of data.rows) {
+      sheet.addRow({
+        createdAt: new Date(row.createdAt).toLocaleString("ar-SY", { timeZone: "Asia/Damascus" }),
+        driverName: row.driverName,
+        driverPhone: row.driverPhone ?? "—",
+        amount: Number(row.amount),
+        notes: row.notes || "—",
+        createdByName: row.createdByName ?? "—"
+      });
+    }
+    const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
+    const stamp = todaySyriaYmd().replace(/-/g, "");
+    return { filename: `سجل-الشحن-${stamp}.xlsx`, buffer };
   }
 };
+
+function prepaidTopupNote(notes: string | null | undefined): string {
+  const trimmed = notes?.trim() ?? "";
+  if (!trimmed || trimmed === "شحن رصيد مسبق") return "";
+  const prefix = "شحن رصيد مسبق:";
+  if (trimmed.startsWith(prefix)) return trimmed.slice(prefix.length).trim();
+  return trimmed;
+}

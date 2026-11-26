@@ -12,6 +12,7 @@ import {
   type CoordinatorOrdersListSegment
 } from "../orders/orders.service";
 import { adminService } from "./admin.service";
+import { captureAlertService } from "../drivers/capture-alert.service";
 
 function parseAdminOrdersSegment(raw: unknown): CoordinatorOrdersListSegment | undefined {
   const segStr = Array.isArray(raw) ? raw[0] : raw;
@@ -131,6 +132,20 @@ export const adminController = {
     }
   },
 
+  async orderRoute(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const orderId = req.params.orderId;
+      if (!orderId) {
+        res.status(400).json({ message: "معرّف الطلب مطلوب" });
+        return;
+      }
+      const route = await ordersService.getOrderRouteForAdmin(orderId);
+      res.json(route);
+    } catch (err) {
+      next(err);
+    }
+  },
+
   async updateOrderAmount(req: AuthRequest, res: Response, next: NextFunction) {
     try {
       const orderId = req.params.orderId;
@@ -164,6 +179,27 @@ export const adminController = {
       }
       const updated = await ordersService.updateOrderDetailsByAdmin(orderId, parsed.data);
       res.json(ordersService.serializeAdminOrderRow(updated));
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async captureAlerts(_req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      res.json({ alerts: await captureAlertService.listRecent() });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async markCaptureAlertSeen(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const id = req.params.id;
+      if (!id) {
+        res.status(400).json({ message: "معرّف التنبيه مطلوب" });
+        return;
+      }
+      res.json(await captureAlertService.markSeen(id));
     } catch (err) {
       next(err);
     }

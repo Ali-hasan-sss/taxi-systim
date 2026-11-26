@@ -173,6 +173,7 @@ export const driversService = {
           isBusy: true,
           vehicleBrand: true,
           vehicleKind: true,
+          vehicleCondition: true,
           vehicleColor: true,
           vehicleNumber: true,
           user: { select: { fullName: true, phone: true } }
@@ -199,6 +200,7 @@ export const driversService = {
         status: isOnline ? (d.isBusy ? "busy" : "online") : "offline",
         vehicleBrand: d.vehicleBrand ?? null,
         vehicleKind: d.vehicleKind ?? null,
+        vehicleCondition: d.vehicleCondition ?? "NEW",
         vehicleColor: d.vehicleColor ?? null,
         vehicleNumber: d.vehicleNumber ?? null
       };

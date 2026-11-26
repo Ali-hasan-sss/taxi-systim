@@ -212,7 +212,7 @@ export default function DriverLocationAccessScreen() {
             </View>
             <Text style={styles.title}>تفعيل الموقع مطلوب</Text>
             <Text style={styles.subtitle}>
-              لا يمكن الدخول إلى شاشات تطبيق السائق قبل منح صلاحية الموقع وتفعيل خدمة تحديد الموقع على الجهاز.
+              لا يمكن الدخول إلى شاشات كابتن برو قبل منح صلاحية الموقع وتفعيل خدمة تحديد الموقع على الجهاز.
             </Text>
 
             <View style={styles.statusBox}>

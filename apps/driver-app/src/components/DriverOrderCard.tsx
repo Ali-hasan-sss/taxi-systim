@@ -317,7 +317,7 @@ export function DriverOrderCard({
       marginBottom: 0
     },
     cardCompact: {
-      paddingVertical: 10,
+      paddingVertical: 8,
       paddingHorizontal: 12,
       marginBottom: 8,
       borderRadius: 12,
@@ -326,8 +326,8 @@ export function DriverOrderCard({
       elevation: 2
     },
     compactRoute: {
-      gap: 4,
-      marginBottom: 8
+      gap: 2,
+      marginBottom: 6
     },
     compactFrom: {
       fontSize: 13,
@@ -402,6 +402,7 @@ export function DriverOrderCard({
           {STATUS_AR[item.status] ?? item.status}
         </Text>
         <Text style={styles.badge}>{BROADCAST_AR[item.broadcastTarget] ?? item.broadcastTarget}</Text>
+        <Text style={styles.badge}>{item.vehicleCondition === "OLD" ? "قديمة" : "جديدة"}</Text>
         <Text style={styles.badge}>
           سيارة: {VEHICLE_REQ_AR[item.vehicleRequirement ?? "ANY"] ?? (item.vehicleRequirement ?? "ANY")}
         </Text>

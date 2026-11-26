@@ -260,12 +260,16 @@ export const feedback = {
     openDialog({ variant: "alert", tone: "info", title, body: message });
   },
 
-  /** تأكيد إلغاء الطلب من السائق مع غرامة ثابتة */
-  confirmDriverCancelOrder(onConfirm: () => void) {
+  /** تأكيد إلغاء الطلب من السائق مع الغرامة التي حددها الأدمن */
+  confirmDriverCancelOrder(fineAmount: number, onConfirm: () => void) {
+    const fine = Number.isFinite(fineAmount) && fineAmount > 0 ? fineAmount : 0;
     openDialog({
       variant: "confirm",
       title: "تأكيد إلغاء الطلب",
-      body: "سيتم تغريمك بمبلغ 100 ل.س في حال إلغاء الطلب",
+      body:
+        fine > 0
+          ? `سيتم تغريمك بمبلغ ${fine} ل.س في حال إلغاء الطلب`
+          : "سيتم إلغاء الطلب وإعادته إلى غرفة الطلبات دون غرامة",
       cancelLabel: "تراجع",
       confirmLabel: "إلغاء الطلب",
       destructive: true,

@@ -21,6 +21,7 @@ import {
   type DriverOrderRow,
   type DriverSocketOrderPayload,
   driverAcceptOrder,
+  driverReportCaptureAlert,
   driverCompleteOrder,
   driverCancelOrder,
   driverMarkCustomerBoarded,
@@ -40,7 +41,8 @@ import { playOrderResumedSound } from "../../src/lib/order-resumed-sound";
 import { chatRoomHref, getOrderChatRoom } from "../../src/lib/chat";
 import { feedback } from "../../src/lib/feedback";
 import { readGpsFix } from "../../src/lib/gps-fix";
-import { beginTripOdometer, clearTripOdometer, noteTripMovement, readTripMeters } from "../../src/lib/trip-odometer";
+import { beginTripOdometer, clearTripOdometer, noteTripMovement, readTripMeters, readTripPath } from "../../src/lib/trip-odometer";
+import { captureBlockMessage, readCaptureStatus, reportCaptureIfNeeded } from "../../src/lib/capture-guard";
 
 function authFailureMessage(msg: string): boolean {
   return /Unauthorized|غير مصرح|Forbidden|401|403|تجديد الجلسة|انتهت صلاحية الجلسة|Invalid refresh/i.test(msg);
@@ -98,6 +100,7 @@ export default function DriverOrdersTab() {
   const [actionOrderId, setActionOrderId] = useState<string | null>(null);
   const [arriving, setArriving] = useState(false);
   const [expandedPendingIds, setExpandedPendingIds] = useState<Set<string>>(() => new Set());
+  const [cancelFine, setCancelFine] = useState(100);
   const { socket, myDriverId, socketConnected } = useDriverSocket();
 
   const inProgressRef = useRef<DriverOrderRow | null>(null);
@@ -159,10 +162,9 @@ export default function DriverOrdersTab() {
   }, []);
 
   useEffect(() => {
-    const tracking =
-      inProgress?.status === "STARTED" && inProgress.source === "TELEGRAM" ? inProgress.id : null;
+    const tracking = inProgress?.status === "STARTED" ? inProgress.id : null;
     setTelegramTripOrderId(tracking);
-  }, [inProgress?.id, inProgress?.status, inProgress?.source, setTelegramTripOrderId]);
+  }, [inProgress?.id, inProgress?.status, setTelegramTripOrderId]);
 
   const loadRoom = useCallback(async (isPull = false) => {
     const session = await getDriverSession();
@@ -180,6 +182,9 @@ export default function DriverOrdersTab() {
       setTakenHighlightIds(new Set());
       setInProgress(room.inProgress);
       setPending(room.pending);
+      if (typeof room.cancelFine === "number" && Number.isFinite(room.cancelFine) && room.cancelFine >= 0) {
+        setCancelFine(room.cancelFine);
+      }
     } catch (e) {
       const msg = e instanceof Error ? e.message : "حدث خطأ";
       setError(msg);
@@ -292,6 +297,25 @@ export default function DriverOrdersTab() {
     };
   }, [socket, myDriverId, scheduleTakenRemoval, clearTakenTimer]);
 
+  useEffect(() => {
+    let stopped = false;
+    const scan = async () => {
+      const session = await getDriverSession();
+      if (!session?.accessToken || stopped) return;
+      const capture = await readCaptureStatus();
+      if (!capture.blocked || stopped) return;
+      void reportCaptureIfNeeded(session.accessToken, capture, (kind, packages) =>
+        driverReportCaptureAlert(session.accessToken, kind, packages)
+      );
+    };
+    void scan();
+    const timer = setInterval(() => void scan(), 25_000);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, []);
+
   const togglePendingExpanded = (orderId: string) => {
     setExpandedPendingIds((prev) => {
       const next = new Set(prev);
@@ -305,6 +329,15 @@ export default function DriverOrdersTab() {
     const session = await getDriverSession();
     if (!session?.accessToken) {
       await goToLogin();
+      return;
+    }
+    const capture = await readCaptureStatus();
+    const captureMessage = captureBlockMessage(capture);
+    if (captureMessage) {
+      void reportCaptureIfNeeded(session.accessToken, capture, (kind, packages) =>
+        driverReportCaptureAlert(session.accessToken, kind, packages)
+      );
+      Alert.alert("تم منع الاستلام", captureMessage);
       return;
     }
     setActionOrderId(orderId);
@@ -383,7 +416,7 @@ export default function DriverOrdersTab() {
     try {
       const point = await readGpsFix();
       const row = await driverMarkCustomerBoarded(session.accessToken, orderId, point);
-      if (row.source === "TELEGRAM") await beginTripOdometer(row.id, point);
+      if (row.source === "TELEGRAM" || row.distanceFare) await beginTripOdometer(row.id, point);
       setInProgress(row);
     } catch (e) {
       const msg = e instanceof Error ? e.message : "تعذر تأكيد الركوب";
@@ -405,10 +438,19 @@ export default function DriverOrdersTab() {
     setActionOrderId(orderId);
     setError(null);
     try {
-      await driverCancelOrder(session.accessToken, orderId);
+      const cancelled = await driverCancelOrder(session.accessToken, orderId);
       await clearTripOdometer(orderId);
       setInProgress(null);
-      feedback.success("تم إلغاء الطلب وإعادة بثّه لغرفة الطلبات، وتسجيل غرامة 100 ل.س.", "تم الإلغاء");
+      const fine =
+        typeof cancelled.cancelFine === "number" && Number.isFinite(cancelled.cancelFine)
+          ? cancelled.cancelFine
+          : cancelFine;
+      feedback.success(
+        fine > 0
+          ? `تم إلغاء الطلب وإعادة بثّه لغرفة الطلبات، وتسجيل غرامة ${fine} ل.س.`
+          : "تم إلغاء الطلب وإعادة بثّه لغرفة الطلبات.",
+        "تم الإلغاء"
+      );
       await loadRoom(false);
     } catch (e) {
       const msg = e instanceof Error ? e.message : "تعذر إلغاء الطلب";
@@ -421,7 +463,7 @@ export default function DriverOrdersTab() {
   };
 
   const onCancelOrder = (orderId: string) => {
-    feedback.confirmDriverCancelOrder(() => void runCancelOrder(orderId));
+    feedback.confirmDriverCancelOrder(cancelFine, () => void runCancelOrder(orderId));
   };
 
   const onComplete = async (orderId: string) => {
@@ -436,10 +478,11 @@ export default function DriverOrdersTab() {
       const point = await readGpsFix();
       if (point) await noteTripMovement(orderId, point.lat, point.lng);
       const pathMeters = await readTripMeters(orderId);
-      const row = await driverCompleteOrder(session.accessToken, orderId, point, pathMeters);
+      const pathPoints = await readTripPath(orderId);
+      const row = await driverCompleteOrder(session.accessToken, orderId, point, pathMeters, pathPoints);
       await clearTripOdometer(orderId);
       setInProgress(null);
-      if (row.source === "TELEGRAM") {
+      if (row.source === "TELEGRAM" || row.distanceFare) {
         const km =
           row.tripDistanceMeters != null ? (row.tripDistanceMeters / 1000).toFixed(2) : null;
         const fare = Number(row.amount);
@@ -678,46 +721,40 @@ export default function DriverOrdersTab() {
       fontSize: 15,
       ...rtlText
     },
-    pendingActionsRow: {
-      flexDirection: "row-reverse" as const,
-      gap: 8,
-      marginTop: 0,
+    pendingActions: {
+      marginTop: 6,
       alignItems: "stretch" as const
     },
-    btnPendingAction: {
-      flex: 1,
-      minHeight: 46,
-      paddingVertical: 12,
-      paddingHorizontal: 10,
-      borderRadius: 10,
+    btnAccept: {
+      width: "100%" as const,
+      alignSelf: "stretch" as const,
+      minHeight: 42,
+      paddingVertical: 10,
+      paddingHorizontal: 12,
+      borderRadius: 12,
+      backgroundColor: t.colors.primary,
       alignItems: "center" as const,
       justifyContent: "center" as const
-    },
-    btnAccept: {
-      backgroundColor: t.colors.primary
-    },
-    btnAcceptFull: {
-      marginTop: 12,
-      paddingVertical: 14,
-      borderRadius: 12,
-      minHeight: 48
     },
     btnAcceptText: {
       color: t.colors.textInverse,
       fontWeight: "800" as const,
-      fontSize: 15,
+      fontSize: 16,
       ...rtlText,
       textAlign: "center" as const
     },
-    btnToggleDetails: {
-      backgroundColor: t.colors.buttonSecondaryBg,
-      borderWidth: 1,
-      borderColor: t.colors.borderStrong
+    detailsLink: {
+      alignSelf: "center" as const,
+      height: 16,
+      marginTop: 2,
+      justifyContent: "center" as const
     },
-    btnToggleDetailsText: {
-      color: t.colors.buttonSecondaryText,
-      fontWeight: "800" as const,
-      fontSize: 15,
+    detailsLinkText: {
+      color: t.colors.textMuted,
+      fontWeight: "400" as const,
+      fontSize: 12,
+      lineHeight: 16,
+      textDecorationLine: "underline" as const,
       ...rtlText,
       textAlign: "center" as const
     },
@@ -935,52 +972,37 @@ export default function DriverOrdersTab() {
             }
             return <DriverOrderCard item={item} />;
           }
-          const acceptBtn = (
-            <Pressable
-              style={[
-                styles.btnPendingAction,
-                styles.btnAccept,
-                pendingExpanded && styles.btnAcceptFull,
-                (busy || takenHighlight) && styles.btnDisabled
-              ]}
-              disabled={!!busy || takenHighlight}
-              onPress={() => void onAccept(item.id)}
-            >
-              {busy ? (
-                <ActivityIndicator color={theme.colors.textInverse} />
-              ) : (
-                <Text style={styles.btnAcceptText}>
-                  {takenHighlight ? "تم استلامه من سائق آخر" : "استلام الطلب"}
-                </Text>
-              )}
-            </Pressable>
-          );
-
-          const toggleDetailsBtn = (
-            <Pressable
-              style={({ pressed }) => [
-                styles.btnPendingAction,
-                styles.btnToggleDetails,
-                pendingExpanded && styles.btnAcceptFull,
-                pressed && styles.refreshBtnPressed
-              ]}
-              onPress={() => togglePendingExpanded(item.id)}
-              accessibilityRole="button"
-              accessibilityLabel={pendingExpanded ? "عرض أقل" : "عرض المزيد"}
-            >
-              <Text style={styles.btnToggleDetailsText}>{pendingExpanded ? "عرض أقل" : "عرض المزيد"}</Text>
-            </Pressable>
-          );
-
           return (
             <DriverOrderCard
               item={item}
               layout={pendingExpanded ? "full" : "compact"}
               takenHighlight={takenHighlight}
               footer={
-                <View style={styles.pendingActionsRow}>
-                  {toggleDetailsBtn}
-                  {acceptBtn}
+                <View style={styles.pendingActions}>
+                  <Pressable
+                    style={[styles.btnAccept, (busy || takenHighlight) && styles.btnDisabled]}
+                    disabled={!!busy || takenHighlight}
+                    onPress={() => void onAccept(item.id)}
+                  >
+                    {busy ? (
+                      <ActivityIndicator color={theme.colors.textInverse} />
+                    ) : (
+                      <Text style={styles.btnAcceptText}>
+                        {takenHighlight ? "تم استلامه من سائق آخر" : "استلام الطلب"}
+                      </Text>
+                    )}
+                  </Pressable>
+                  <Pressable
+                    hitSlop={8}
+                    style={({ pressed }) => [styles.detailsLink, pressed && styles.refreshBtnPressed]}
+                    onPress={() => togglePendingExpanded(item.id)}
+                    accessibilityRole="link"
+                    accessibilityLabel={pendingExpanded ? "إخفاء التفاصيل" : "عرض التفاصيل"}
+                  >
+                    <Text style={styles.detailsLinkText}>
+                      {pendingExpanded ? "إخفاء التفاصيل" : "عرض التفاصيل"}
+                    </Text>
+                  </Pressable>
                 </View>
               }
             />

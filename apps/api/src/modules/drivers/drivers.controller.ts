@@ -2,6 +2,7 @@ import type { NextFunction, Response } from "express";
 import type { Server } from "socket.io";
 import type { AuthRequest } from "../../shared/auth";
 import { driversService, type LiveDriversStatusFilter } from "./drivers.service";
+import { captureAlertService, type CaptureAlertKind } from "./capture-alert.service";
 
 function queryParamQ(raw: unknown): string | undefined {
   if (typeof raw === "string") return raw;
@@ -32,6 +33,23 @@ function queryParamBool(raw: unknown): boolean | undefined {
 }
 
 export const driversController = {
+  async reportCapture(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const kind = req.body?.kind === "overlay" ? "overlay" : req.body?.kind === "accessibility" ? "accessibility" : null;
+      if (!kind) {
+        res.status(400).json({ message: "نوع التنبيه غير صالح" });
+        return;
+      }
+      const packages = Array.isArray(req.body?.packages)
+        ? req.body.packages.filter((item: unknown): item is string => typeof item === "string").slice(0, 8)
+        : [];
+      const result = await captureAlertService.report(req.auth!.userId, kind as CaptureAlertKind, packages);
+      res.json(result);
+    } catch (e) {
+      next(e);
+    }
+  },
+
   async me(req: AuthRequest, res: Response, next: NextFunction) {
     try {
       const profile = await driversService.profileForDriver(req.auth!.userId);

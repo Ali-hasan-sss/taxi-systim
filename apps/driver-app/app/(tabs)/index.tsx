@@ -324,8 +324,9 @@ export default function DriverHomeTab() {
   const prepaid = stats.paymentMode === "PREPAID";
   const owed = stats.amountOwed;
   const prepaidCredit = owed < 0 ? -owed : 0;
+  const prepaidDebt = prepaid && owed > 0 ? owed : 0;
   const owedCredit = prepaid ? prepaidCredit > 0 : owed < 0;
-  const displayOwed = prepaid ? prepaidCredit : owed;
+  const displayOwed = prepaid ? (prepaidDebt > 0 ? prepaidDebt : prepaidCredit) : owed;
   const owedBlocked = Boolean(stats.workBlocked);
   const owedWarning = Boolean(stats.debtWarning) && !owedBlocked;
   const owedNotice = owedBlocked
@@ -333,11 +334,19 @@ export default function DriverHomeTab() {
     : owedWarning
       ? stats.debtWarningMessage
       : null;
-  const owedLabel = prepaid ? "الرصيد المسبق" : owedCredit ? "رصيد تعويض" : "المبلغ المترتب عليك";
+  const owedLabel = prepaid
+    ? prepaidDebt > 0
+      ? "دين متبقٍ"
+      : "الرصيد المسبق"
+    : owedCredit
+      ? "رصيد تعويض"
+      : "المبلغ المترتب عليك";
   const owedDetail = prepaid
-    ? owedBlocked
-      ? "رصيدك 0 — اشحن رصيدك لتعود للعمل"
-      : "تُخصم العمولة من الرصيد ويُضاف التعويض إليه فورًا"
+    ? prepaidDebt > 0
+      ? "يُخصم تلقائياً عند شحن الرصيد"
+      : owedBlocked
+        ? "رصيدك 0 — اشحن رصيدك لتعود للعمل"
+        : "تُخصم العمولة من الرصيد ويُضاف التعويض إليه فورًا"
     : owedCredit
       ? "الناتج بعد العمولات والديون والغرامات والخصومات والتعويضات"
       : "الناتج = العمولات + الديون + الغرامات + الخصومات − التعويضات";

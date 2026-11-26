@@ -27,6 +27,14 @@ export function remainingBalanceCopy(
         sentence: `الرصيد المسبق ${amountText}`
       };
     }
+    if (amount > 0) {
+      return {
+        kind: "owe",
+        title: "دين متبقٍ",
+        amountText,
+        sentence: `دين متبقٍ ${amountText} يُخصم عند شحن الرصيد`
+      };
+    }
     return {
       kind: "zero",
       title: "لا يوجد رصيد مسبق",

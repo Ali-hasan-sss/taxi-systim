@@ -4,7 +4,7 @@ import Link from "next/link";
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Bell, ChevronDown } from "lucide-react";
-import { api, type Employee, type VehicleKind } from "../../../lib/api";
+import { api, type Employee, type VehicleCondition, type VehicleKind } from "../../../lib/api";
 import { useDebouncedSearch } from "../../../lib/use-debounced-value";
 import {
   downloadDriversImportTemplate,
@@ -32,6 +32,7 @@ function formatDriverVehicleRow(item: Employee): string {
   const d = item.driver;
   const parts: string[] = [];
   if (d.vehicleBrand?.trim()) parts.push(d.vehicleBrand.trim());
+  parts.push(d.vehicleCondition === "OLD" ? "قديمة" : "جديدة");
   if (d.vehicleKind) parts.push(vehicleKindText[d.vehicleKind]);
   if (d.vehicleColor?.trim()) parts.push(d.vehicleColor.trim());
   if (d.vehicleNumber?.trim()) parts.push(`لوحة: ${d.vehicleNumber.trim()}`);
@@ -220,6 +221,7 @@ export default function EmployeesPage() {
   const [role, setRole] = useState<Employee["role"]>("DRIVER");
   const [vehicleBrand, setVehicleBrand] = useState("");
   const [vehicleKind, setVehicleKind] = useState<"" | VehicleKind>("");
+  const [vehicleCondition, setVehicleCondition] = useState<VehicleCondition>("NEW");
   const [vehicleColor, setVehicleColor] = useState("");
   const [plateNumber, setPlateNumber] = useState("");
   const [commissionDebtLimit, setCommissionDebtLimit] = useState("");
@@ -317,6 +319,7 @@ export default function EmployeesPage() {
     setRole("DRIVER");
     setVehicleBrand("");
     setVehicleKind("");
+    setVehicleCondition("NEW");
     setVehicleColor("");
     setPlateNumber("");
     setCommissionDebtLimit("");
@@ -336,6 +339,7 @@ export default function EmployeesPage() {
     return {
       vehicleBrand: vehicleBrand.trim() || null,
       vehicleKind: vehicleKind === "" ? null : vehicleKind,
+      vehicleCondition,
       vehicleColor: vehicleColor.trim() || null,
       plateNumber: plateNumber.trim() || null,
       ...(editId && role === "DRIVER" ? { commissionDebtLimit: parsedLimit } : {})
@@ -423,6 +427,7 @@ export default function EmployeesPage() {
     const d = item.driver;
     setVehicleBrand(d?.vehicleBrand?.trim() ?? "");
     setVehicleKind(d?.vehicleKind ?? "");
+    setVehicleCondition(d?.vehicleCondition === "OLD" ? "OLD" : "NEW");
     setVehicleColor(d?.vehicleColor?.trim() ?? "");
     setPlateNumber(d?.vehicleNumber?.trim() ?? "");
     setCommissionDebtLimit(
@@ -735,6 +740,7 @@ export default function EmployeesPage() {
               setRole("DRIVER");
               setVehicleBrand("");
               setVehicleKind("");
+              setVehicleCondition("NEW");
               setVehicleColor("");
               setPlateNumber("");
               setShowModal(true);
@@ -921,6 +927,19 @@ export default function EmployeesPage() {
                       value={vehicleBrand}
                       onChange={(e) => setVehicleBrand(e.target.value)}
                     />
+                    <div className="select-wrap select-wrap--narrow">
+                      <select
+                        className="select-styled"
+                        value={vehicleCondition}
+                        onChange={(e) => setVehicleCondition(e.target.value as VehicleCondition)}
+                      >
+                        <option value="NEW">حالة السيارة: جديدة</option>
+                        <option value="OLD">حالة السيارة: قديمة</option>
+                      </select>
+                      <span className="select-wrap__chevron" aria-hidden>
+                        ▼
+                      </span>
+                    </div>
                     <div className="select-wrap select-wrap--narrow">
                       <select
                         className="select-styled"

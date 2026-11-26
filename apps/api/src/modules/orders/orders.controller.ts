@@ -282,10 +282,11 @@ export const ordersController = {
 
   async driverOrderRoom(req: AuthRequest, res: Response, next: NextFunction) {
     try {
-      const { inProgress, pending } = await ordersService.driverOrderRoom(req.auth!.userId);
+      const { inProgress, pending, cancelFine } = await ordersService.driverOrderRoom(req.auth!.userId);
       res.json({
         inProgress: inProgress ? ordersService.serializeDriverOrderRow(inProgress) : null,
-        pending: pending.map((o) => ordersService.serializeDriverOrderRow(o))
+        pending: pending.map((o) => ordersService.serializeDriverOrderRow(o)),
+        cancelFine
       });
     } catch (e) {
       next(e);
@@ -418,7 +419,7 @@ export const ordersController = {
 
   async cancelByDriver(req: AuthRequest, res: Response, next: NextFunction) {
     try {
-      const { order, previousDriverId } = await ordersService.cancelByDriver(
+      const { order, previousDriverId, fineAmount } = await ordersService.cancelByDriver(
         req.auth!.userId,
         req.params.orderId
       );
@@ -427,7 +428,7 @@ export const ordersController = {
         emitDriverReleasedFromOrder(io, order, previousDriverId);
         await dispatchNewPendingOrderToDrivers(io, order);
       }
-      res.json(ordersService.serializeDriverOrderRow(order));
+      res.json({ ...ordersService.serializeDriverOrderRow(order), cancelFine: fineAmount });
     } catch (e) {
       next(e);
     }

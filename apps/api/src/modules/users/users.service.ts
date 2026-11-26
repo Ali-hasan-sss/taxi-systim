@@ -1,6 +1,6 @@
 import bcrypt from "bcryptjs";
 import ExcelJS from "exceljs";
-import { OrderStatus, Role, VehicleKind } from "@prisma/client";
+import { OrderStatus, Role, VehicleCondition, VehicleKind } from "@prisma/client";
 import { prisma } from "../../shared/prisma";
 import { AppError } from "../../shared/app-error";
 import { normalizePhoneDigits } from "../../shared/phone";
@@ -10,6 +10,7 @@ import { excludeTelegramCoordinatorUser } from "../telegram/telegram-coordinator
 export type DriverProfilePayload = {
   vehicleBrand?: string | null;
   vehicleKind?: VehicleKind | null;
+  vehicleCondition?: VehicleCondition | null;
   vehicleColor?: string | null;
   plateNumber?: string | null;
   commissionDebtLimit?: number | null;
@@ -29,6 +30,11 @@ const VEHICLE_KIND_LABELS: Record<VehicleKind, string> = {
   VIP: "VIP"
 };
 
+const VEHICLE_CONDITION_LABELS: Record<VehicleCondition, string> = {
+  NEW: "جديدة",
+  OLD: "قديمة"
+};
+
 function syriaTodayYmd(): string {
   return new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Damascus",
@@ -42,6 +48,7 @@ function formatVehicleDetails(
   driver: null | {
     vehicleBrand: string | null;
     vehicleKind: VehicleKind | null;
+    vehicleCondition?: VehicleCondition | null;
     vehicleColor: string | null;
     vehicleNumber: string | null;
   }
@@ -49,6 +56,7 @@ function formatVehicleDetails(
   if (!driver) return "";
   const parts: string[] = [];
   if (driver.vehicleBrand?.trim()) parts.push(driver.vehicleBrand.trim());
+  parts.push(VEHICLE_CONDITION_LABELS[driver.vehicleCondition ?? VehicleCondition.NEW]);
   if (driver.vehicleKind) parts.push(VEHICLE_KIND_LABELS[driver.vehicleKind]);
   if (driver.vehicleColor?.trim()) parts.push(driver.vehicleColor.trim());
   if (driver.vehicleNumber?.trim()) parts.push(`لوحة: ${driver.vehicleNumber.trim()}`);
@@ -92,6 +100,7 @@ export const usersService = {
             id: true,
             vehicleBrand: true,
             vehicleKind: true,
+            vehicleCondition: true,
             vehicleColor: true,
             vehicleNumber: true,
             commissionDebtLimit: true,
@@ -168,6 +177,7 @@ export const usersService = {
             data: {
               vehicleBrand: dp.vehicleBrand?.trim() || null,
               vehicleKind: dp.vehicleKind ?? null,
+              ...(dp.vehicleCondition ? { vehicleCondition: dp.vehicleCondition } : {}),
               vehicleColor: dp.vehicleColor?.trim() || null,
               vehicleNumber: dp.plateNumber?.trim() || null
             }
@@ -295,12 +305,14 @@ export const usersService = {
         const data: {
           vehicleBrand?: string | null;
           vehicleKind?: VehicleKind | null;
+          vehicleCondition?: VehicleCondition;
           vehicleColor?: string | null;
           vehicleNumber?: string | null;
           commissionDebtLimit?: number | null;
         } = {};
         if (dp.vehicleBrand !== undefined) data.vehicleBrand = dp.vehicleBrand?.trim() || null;
         if (dp.vehicleKind !== undefined) data.vehicleKind = dp.vehicleKind;
+        if (dp.vehicleCondition) data.vehicleCondition = dp.vehicleCondition;
         if (dp.vehicleColor !== undefined) data.vehicleColor = dp.vehicleColor?.trim() || null;
         if (dp.plateNumber !== undefined) data.vehicleNumber = dp.plateNumber?.trim() || null;
         if (dp.commissionDebtLimit !== undefined) data.commissionDebtLimit = dp.commissionDebtLimit;
@@ -403,6 +415,7 @@ export const usersService = {
             id: true,
             vehicleBrand: true,
             vehicleKind: true,
+            vehicleCondition: true,
             vehicleColor: true,
             vehicleNumber: true,
             isOnline: true,
@@ -469,6 +482,7 @@ export const usersService = {
             id: driver.id,
             vehicleBrand: driver.vehicleBrand,
             vehicleKind: driver.vehicleKind,
+            vehicleCondition: driver.vehicleCondition,
             vehicleColor: driver.vehicleColor,
             vehicleNumber: driver.vehicleNumber,
             isOnline: driver.isOnline,
@@ -518,6 +532,7 @@ export const usersService = {
           select: {
             vehicleBrand: true,
             vehicleKind: true,
+            vehicleCondition: true,
             vehicleColor: true,
             vehicleNumber: true
           }

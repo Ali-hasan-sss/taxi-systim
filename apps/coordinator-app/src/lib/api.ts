@@ -57,6 +57,7 @@ export type OrderBroadcastTarget = "ALL" | "NEAREST_THREE";
 
 /** متطلب نوع السيارة للطلب (افتراضي الخادم: ANY = غير مهم) */
 export type OrderVehicleRequirement = "ANY" | "PUBLIC" | "PRIVATE" | "VIP";
+export type VehicleCondition = "NEW" | "OLD";
 
 export type DriverVehicleKind = "PUBLIC" | "PRIVATE" | "VIP";
 
@@ -232,6 +233,7 @@ export interface CoordinatorOrderRow {
   broadcastTarget: string;
   /** يُعرَض كـ «غير مهم» إن غاب من استجابات قديمة */
   vehicleRequirement?: OrderVehicleRequirement;
+  vehicleCondition?: VehicleCondition;
   notes?: string | null;
   cancelledAt?: string | null;
   cancelReason?: string | null;
@@ -256,6 +258,7 @@ export interface LiveDriverDto {
   phone: string | null;
   /** مشغول بطلب قيد التنفيذ */
   isBusy: boolean;
+  vehicleCondition?: VehicleCondition;
 }
 
 export type LiveDriverStatusFilter = "all" | "available" | "busy";
@@ -560,9 +563,11 @@ export async function coordinatorCreateOrder(
   body: {
     pickupAddress: string;
     dropoffAddress: string;
-    amount: number;
+    amount?: number;
+    distanceFare?: boolean;
     broadcastTarget: OrderBroadcastTarget;
     vehicleRequirement?: OrderVehicleRequirement;
+    vehicleCondition?: VehicleCondition;
     notes?: string;
     customerPhone?: string;
     customerName?: string;

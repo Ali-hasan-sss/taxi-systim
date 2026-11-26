@@ -24,7 +24,7 @@ import { SYRIA_TIME_ZONE, syriaCalendarDayIso } from "../../shared/syria-time";
 import { getDriverLocationsForNearest } from "../../socket";
 import type { CreateOrderDto } from "./orders.dto";
 import { applyDriverFineInTransaction, settleDriverCoveredLedgers } from "../accounting/accounting.service";
-import { driverMatchesOrderVehicle } from "./order-vehicle-filter";
+import { driverMatchesOrderAudience } from "./order-vehicle-filter";
 import {
   assertDriverCanTakeOrder,
   assertDriverCanTakeWork,
@@ -37,7 +37,7 @@ import {
 import { notifyDriverCompensation, notifyDriverFine } from "../../shared/driver-notifications";
 import { reverseGeocodePlace, sanitizePlaceName } from "../../shared/reverse-geocode";
 import { telegramTripFare } from "../telegram/telegram-fare";
-import { measureTelegramTripMeters, recordTelegramTripPoint, rememberTelegramTrip } from "../telegram/trip-track";
+import { measureTelegramTripMeters, recordTelegramTripPoint, rememberTelegramTrip, replaceOrderPathFromDevice } from "../telegram/trip-track";
 
 const orderIncludeDriverUser = {
   driver: { include: { user: { select: { fullName: true, phone: true } } } },
@@ -108,9 +108,9 @@ function driversPublishedWhere(): Prisma.OrderWhereInput {
 async function listPendingVisibleToDriver(driverDbId: string) {
   const driverRow = await prisma.driver.findUnique({
     where: { id: driverDbId },
-    select: { vehicleKind: true }
+    select: { vehicleKind: true, vehicleCondition: true }
   });
-  const driverKind = driverRow?.vehicleKind ?? null;
+  const driverAudience = driverRow ?? { vehicleKind: null, vehicleCondition: null };
 
   const all = await prisma.order.findMany({
     where: { status: OrderStatus.PENDING, driverId: null, ...driversPublishedWhere() },
@@ -123,7 +123,7 @@ async function listPendingVisibleToDriver(driverDbId: string) {
   const out: typeof all = [];
 
   for (const order of all) {
-    if (!driverMatchesOrderVehicle(order.vehicleRequirement, driverKind)) {
+    if (!driverMatchesOrderAudience(order, driverAudience)) {
       continue;
     }
     if (order.broadcastTarget === OrderBroadcastTarget.ALL) {
@@ -143,16 +143,17 @@ async function listPendingVisibleToDriver(driverDbId: string) {
     const locIds = nearestLocs.map((d) => d.driverId);
     const locKinds = await prisma.driver.findMany({
       where: { id: { in: locIds } },
-      select: { id: true, vehicleKind: true }
+      select: { id: true, vehicleKind: true, vehicleCondition: true }
     });
-    const locKindMap = new Map(locKinds.map((r) => [r.id, r.vehicleKind]));
+    const locKindMap = new Map(locKinds.map((r) => [r.id, r]));
     const ranked = nearestLocs
       .map((d) => ({
         ...d,
         dKm: haversineKm(refLat, refLng, d.lat, d.lng),
-        vehicleKind: locKindMap.get(d.driverId) ?? null
+        vehicleKind: locKindMap.get(d.driverId)?.vehicleKind ?? null,
+        vehicleCondition: locKindMap.get(d.driverId)?.vehicleCondition ?? null
       }))
-      .filter((d) => driverMatchesOrderVehicle(order.vehicleRequirement, d.vehicleKind))
+      .filter((d) => driverMatchesOrderAudience(order, d))
       .sort((a, b) => a.dKm - b.dKm);
     const topIds = new Set(ranked.slice(0, 3).map((d) => d.driverId));
     if (topIds.has(driverDbId)) out.push(order);
@@ -359,8 +360,18 @@ const EN_ROUTE_LIKE: OrderStatus[] = [
   OrderStatus.ARRIVED
 ];
 
-/** غرامة إلغاء الطلب من السائق (ل.س) — تُطبَّق فقط عند إلغاء السائق نفسه */
-const DRIVER_SELF_CANCEL_FINE = 100;
+/** غرامة إلغاء السائق للطلب. القيمة من إعدادات الأدمن، والافتراضي 100. */
+async function readDriverCancelFine(
+  db: { systemSettings: { findUnique: typeof prisma.systemSettings.findUnique } } = prisma
+): Promise<number> {
+  const row = await db.systemSettings.findUnique({
+    where: { key: "commission" },
+    select: { driverCancelFine: true }
+  });
+  const value = Number(row?.driverCancelFine ?? 100);
+  if (!Number.isFinite(value) || value < 0) return 100;
+  return Math.round(value * 100) / 100;
+}
 
 /** حالات يمكن للمنسق/المدير إلغاؤها دون تغريم السائق */
 const STAFF_CANCELLABLE_STATUSES: OrderStatus[] = [
@@ -651,7 +662,9 @@ export const ordersService = {
       status: row.status,
       broadcastTarget: row.broadcastTarget,
       vehicleRequirement: row.vehicleRequirement,
+      vehicleCondition: row.vehicleCondition,
       source: row.source,
+      distanceFare: row.distanceFare,
       driversNotifiedAt: row.driversNotifiedAt?.toISOString() ?? null,
       notes: row.notes,
       createdAt: row.createdAt.toISOString(),
@@ -706,6 +719,16 @@ export const ordersService = {
       (payload.customerPhone ? `زبون ${payload.customerPhone.trim()}` : "زبون");
 
     const assignToDriverId = payload.assignToDriverId?.trim() || undefined;
+    const distanceFare = payload.distanceFare === true;
+    let quoteAmount = payload.amount ?? 0;
+    if (distanceFare) {
+      const setting = await prisma.systemSettings.findFirst({
+        where: { key: "commission" },
+        select: { telegramMinFare: true }
+      });
+      const minFare = Number(setting?.telegramMinFare ?? 150);
+      quoteAmount = Number.isFinite(minFare) && minFare > 0 ? minFare : 150;
+    }
 
     return prisma.$transaction(async (tx) => {
       let assignDriver: { id: string; vehicleKind: VehicleKind | null; isBusy: boolean } | null = null;
@@ -716,13 +739,18 @@ export const ordersService = {
             id: assignToDriverId,
             user: { role: Role.DRIVER, isActive: true }
           },
-          select: { id: true, vehicleKind: true, isBusy: true }
+          select: { id: true, vehicleKind: true, vehicleCondition: true, isBusy: true }
         });
         if (!driver) throw new AppError("السائق غير موجود أو غير مفعّل", 404);
         if (driver.isBusy) throw new AppError("السائق مشغول بطلب آخر", 400);
-        await assertDriverCanTakeOrder(tx, driver.id, payload.amount, "dispatcher");
-        if (!driverMatchesOrderVehicle(payload.vehicleRequirement, driver.vehicleKind)) {
-          throw new AppError("نوع سيارة السائق لا يطابق متطلب الطلب (عامة/خاصة/VIP)", 400);
+        await assertDriverCanTakeOrder(tx, driver.id, quoteAmount, "dispatcher");
+        if (
+          !driverMatchesOrderAudience(
+            { vehicleRequirement: payload.vehicleRequirement, vehicleCondition: payload.vehicleCondition },
+            driver
+          )
+        ) {
+          throw new AppError("سيارة السائق لا تطابق حالة الطلب أو نوعه", 400);
         }
         assignDriver = driver;
       }
@@ -732,7 +760,7 @@ export const ordersService = {
         name: payload.customerName
       });
       const ordersCount = customerId ? await getCustomerOrdersCount(tx, customerId) : 0;
-      const promotion = options?.skipPromotions
+      const promotion = options?.skipPromotions || distanceFare
         ? null
         : await findEligiblePromotion(tx, {
             customerId,
@@ -748,10 +776,12 @@ export const ordersService = {
           customerId: customerId ?? undefined,
           pickupAddress: payload.pickupAddress.trim(),
           dropoffAddress: payload.dropoffAddress.trim(),
-          amount: payload.amount,
-          originalAmount: payload.amount,
+          amount: quoteAmount,
+          originalAmount: quoteAmount,
+          distanceFare,
           notes: payload.notes?.trim() || undefined,
           vehicleRequirement: payload.vehicleRequirement,
+          vehicleCondition: payload.vehicleCondition,
           broadcastTarget: payload.broadcastTarget,
           pickupLat: payload.pickupLat,
           pickupLng: payload.pickupLng,
@@ -782,7 +812,7 @@ export const ordersService = {
           orderId: order.id,
           customerId,
           promotion,
-          orderAmount: payload.amount,
+          orderAmount: quoteAmount,
           milestoneCount: ordersCount
         });
       }
@@ -904,8 +934,8 @@ export const ordersService = {
       if (!driver) throw new AppError("السائق غير موجود أو غير مفعّل", 404);
       if (driver.isBusy) throw new AppError("السائق مشغول بطلب آخر", 400);
       await assertDriverCanTakeOrder(tx, driver.id, toNum(order.amount), "dispatcher");
-      if (!driverMatchesOrderVehicle(order.vehicleRequirement, driver.vehicleKind)) {
-        throw new AppError("نوع سيارة السائق لا يطابق متطلب الطلب (عامة/خاصة)", 400);
+      if (!driverMatchesOrderAudience(order, driver)) {
+        throw new AppError("سيارة السائق لا تطابق حالة الطلب أو نوعه", 400);
       }
 
       await tx.driver.update({
@@ -948,8 +978,8 @@ export const ordersService = {
       if (!driver) throw new AppError("السائق غير موجود أو غير مفعّل", 404);
       if (driver.isBusy) throw new AppError("السائق مشغول بطلب آخر", 400);
       await assertDriverCanTakeOrder(tx, driver.id, toNum(order.amount), "dispatcher");
-      if (!driverMatchesOrderVehicle(order.vehicleRequirement, driver.vehicleKind)) {
-        throw new AppError("نوع سيارة السائق لا يطابق متطلب الطلب (عامة/خاصة/VIP)", 400);
+      if (!driverMatchesOrderAudience(order, driver)) {
+        throw new AppError("سيارة السائق لا تطابق حالة الطلب أو نوعه", 400);
       }
 
       await tx.driver.update({
@@ -1747,8 +1777,9 @@ export const ordersService = {
       where: { userId: driverUserId },
       include: { user: { select: { isActive: true } } }
     });
+    const cancelFine = await readDriverCancelFine();
     if (!driver || !driver.user.isActive) {
-      return { inProgress: null, pending: [] };
+      return { inProgress: null, pending: [], cancelFine };
     }
 
     const inProgress = await prisma.order.findFirst({
@@ -1761,20 +1792,20 @@ export const ordersService = {
     });
 
     if (inProgress) {
-      return { inProgress, pending: [] };
+      return { inProgress, pending: [], cancelFine };
     }
 
     if (!driver.isOnline) {
-      return { inProgress: null, pending: [] };
+      return { inProgress: null, pending: [], cancelFine };
     }
     try {
       await assertDriverCanTakeWork(prisma, driver.id, "self");
     } catch {
-      return { inProgress: null, pending: [] };
+      return { inProgress: null, pending: [], cancelFine };
     }
 
     const pending = await listPendingVisibleToDriver(driver.id);
-    return { inProgress: null, pending };
+    return { inProgress: null, pending, cancelFine };
   },
 
   async acceptOrderByDriver(driverUserId: string, orderId: string) {
@@ -1801,8 +1832,8 @@ export const ordersService = {
       });
       if (!orderRow) throw new AppError("لقد تم استلام الطلب من سائق آخر", 409);
       await assertDriverCanTakeOrder(tx, driver.id, toNum(orderRow.amount), "self");
-      if (!driverMatchesOrderVehicle(orderRow.vehicleRequirement, driver.vehicleKind)) {
-        throw new AppError("نوع سيارتك لا يطابق متطلب هذا الطلب (عامة/خاصة)", 400);
+      if (!driverMatchesOrderAudience(orderRow, driver)) {
+        throw new AppError("سيارتك لا تطابق حالة هذا الطلب أو نوعه", 400);
       }
 
       const updated = await tx.order.updateMany({
@@ -1858,7 +1889,7 @@ export const ordersService = {
         include: orderIncludeDriverUser
       });
     });
-    if (updated.source === OrderSource.TELEGRAM && updated.driverId) {
+    if (updated.driverId) {
       rememberTelegramTrip(updated.driverId, updated.id);
       if (point?.lat != null && point.lng != null) {
         await recordTelegramTripPoint(updated.driverId, point.lat, point.lng, {
@@ -1995,12 +2026,17 @@ export const ordersService = {
         throw new AppError("الطلب غير موجود أو لا يمكن إلغاؤه في هذه المرحلة", 400);
       }
 
-      await applyDriverFineInTransaction(tx, {
-        driverId: driver.id,
-        amount: DRIVER_SELF_CANCEL_FINE,
-        createdByUserId: driverUserId,
-        notes: `إلغاء الطلب (${order.pickupAddress.trim()} - ${order.dropoffAddress.trim()})`
-      });
+      const fineAmount = await readDriverCancelFine(tx);
+      let fineRemainder = 0;
+      if (fineAmount > 0) {
+        const fine = await applyDriverFineInTransaction(tx, {
+          driverId: driver.id,
+          amount: fineAmount,
+          createdByUserId: driverUserId,
+          notes: `إلغاء الطلب (${order.pickupAddress.trim()} - ${order.dropoffAddress.trim()})`
+        });
+        fineRemainder = fine.remainderDebt;
+      }
       await markDriverOfflineInTxIfDebtBlocked(tx, driver.id);
 
       await tx.driver.update({
@@ -2029,25 +2065,31 @@ export const ordersService = {
         where: { id: orderId },
         include: orderIncludeDriverUser
       });
-      return { order: pending, previousDriverId: driver.id };
+      return { order: pending, previousDriverId: driver.id, fineAmount, fineRemainder };
     });
     scheduleDriverDebtWorkSync(result.previousDriverId);
-    notifyDriverFine(result.previousDriverId, DRIVER_SELF_CANCEL_FINE);
+    rememberTelegramTrip(result.previousDriverId, null);
+    if (result.fineAmount > 0) notifyDriverFine(result.previousDriverId, result.fineAmount, result.fineRemainder);
     return result;
   },
 
   async completeOrder(
     orderId: string,
     driverUserId: string,
-    point?: { lat?: number; lng?: number; accuracy?: number; pathMeters?: number }
+    point?: {
+      lat?: number;
+      lng?: number;
+      accuracy?: number;
+      pathMeters?: number;
+      pathPoints?: Array<{ lat: number; lng: number; at?: number }>;
+    }
   ) {
     const preview = await prisma.order.findFirst({
       where: { id: orderId },
-      select: { driverId: true, source: true, status: true }
+      select: { driverId: true, source: true, status: true, distanceFare: true }
     });
     if (
-      preview?.source === OrderSource.TELEGRAM &&
-      preview.status === OrderStatus.STARTED &&
+      preview?.status === OrderStatus.STARTED &&
       preview.driverId &&
       point?.lat != null &&
       point.lng != null
@@ -2084,7 +2126,7 @@ export const ordersService = {
 
       let amount = toNum(order.amount);
       let tripDistanceMeters: number | null = null;
-      if (order.source === OrderSource.TELEGRAM) {
+      if (order.source === OrderSource.TELEGRAM || order.distanceFare) {
         const traced = await measureTelegramTripMeters(order.id);
         const reported = point?.pathMeters;
         const deviceMeters =
@@ -2190,8 +2232,14 @@ export const ordersService = {
       });
     });
     scheduleDriverDebtWorkSync(result.driverId);
-    if (result.source === OrderSource.TELEGRAM && result.driverId) {
+    if (result.driverId) {
       rememberTelegramTrip(result.driverId, null);
+      const pathPoints = point?.pathPoints?.filter(
+        (item) => Number.isFinite(item.lat) && Number.isFinite(item.lng)
+      );
+      if (pathPoints && pathPoints.length >= 2) {
+        await replaceOrderPathFromDevice(result.driverId, orderId, pathPoints);
+      }
     }
     const promoAmount = toNum(result.discountAmount ?? 0);
     if (promoAmount > 0 && result.driverId) {
@@ -2487,6 +2535,40 @@ export const ordersService = {
       data,
       include: orderIncludeAdmin
     });
+  },
+
+  async getOrderRouteForAdmin(orderId: string) {
+    const order = await prisma.order.findUnique({
+      where: { id: orderId },
+      select: {
+        id: true,
+        pickupAddress: true,
+        dropoffAddress: true,
+        status: true,
+        tripDistanceMeters: true,
+        driver: { select: { user: { select: { fullName: true } } } }
+      }
+    });
+    if (!order) throw new AppError("الطلب غير موجود", 404);
+    const points = await prisma.driverLocationHistory.findMany({
+      where: { orderId },
+      orderBy: [{ recordedAt: "asc" }, { id: "asc" }],
+      take: 5000,
+      select: { lat: true, lng: true, recordedAt: true }
+    });
+    return {
+      orderId: order.id,
+      pickupAddress: order.pickupAddress,
+      dropoffAddress: order.dropoffAddress,
+      status: order.status,
+      driverName: order.driver?.user.fullName?.trim() || null,
+      tripDistanceMeters: order.tripDistanceMeters,
+      points: points.map((point) => ({
+        lat: point.lat,
+        lng: point.lng,
+        recordedAt: point.recordedAt.toISOString()
+      }))
+    };
   },
 
   async deleteOrderByAdmin(orderId: string) {

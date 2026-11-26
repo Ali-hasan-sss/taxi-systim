@@ -1,0 +1,1 @@
+ALTER TABLE "Order" ADD COLUMN "distanceFare" BOOLEAN NOT NULL DEFAULT false;

@@ -407,7 +407,10 @@ export async function driverMarkCustomerBoarded(
   return res.json() as Promise<DriverOrderRow>;
 }
 
-export async function driverCancelOrder(accessToken: string, orderId: string): Promise<DriverOrderRow> {
+export async function driverCancelOrder(
+  accessToken: string,
+  orderId: string
+): Promise<DriverOrderRow & { cancelFine?: number }> {
   const res = await driverFetchWithRefresh(
     `/orders/${encodeURIComponent(orderId)}/driver-cancel`,
     { method: "PATCH" },
@@ -417,10 +420,11 @@ export async function driverCancelOrder(accessToken: string, orderId: string): P
     const body = (await res.json().catch(() => ({}))) as { message?: string };
     throw new Error(body.message ?? "تعذر إلغاء الطلب");
   }
-  return res.json() as Promise<DriverOrderRow>;
+  return res.json() as Promise<DriverOrderRow & { cancelFine?: number }>;
 }
 
 export type DriverOrderVehicleRequirement = "ANY" | "PUBLIC" | "PRIVATE" | "VIP";
+export type DriverVehicleCondition = "NEW" | "OLD";
 
 export interface DriverOrderRow {
   id: string;
@@ -433,8 +437,10 @@ export interface DriverOrderRow {
   status: string;
   broadcastTarget: string;
   vehicleRequirement?: DriverOrderVehicleRequirement;
+  vehicleCondition?: DriverVehicleCondition;
   notes?: string | null;
   source?: string;
+  distanceFare?: boolean;
   tripDistanceMeters?: number | null;
   createdAt: string;
   /** وُقت إبلاغ المنسق بالوصول إلى موقع الزبون. غيابه يعني أن الرقم ما زال مخفيًا. */
@@ -500,6 +506,7 @@ export async function fetchDriverProfile(accessToken: string): Promise<DriverPro
 export interface DriverOrderRoomResponse {
   inProgress: DriverOrderRow | null;
   pending: DriverOrderRow[];
+  cancelFine?: number;
 }
 
 export async function fetchDriverOrderRoom(accessToken: string): Promise<DriverOrderRoomResponse> {
@@ -513,6 +520,22 @@ export async function fetchDriverOrderRoom(accessToken: string): Promise<DriverO
     throw new Error(body.message ?? "تعذر تحميل غرفة الطلبات");
   }
   return res.json() as Promise<DriverOrderRoomResponse>;
+}
+
+export async function driverReportCaptureAlert(
+  accessToken: string,
+  kind: "overlay" | "accessibility",
+  packages: string[]
+): Promise<void> {
+  await driverFetchWithRefresh(
+    "/drivers/capture-alert",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind, packages })
+    },
+    accessToken
+  );
 }
 
 export async function driverAcceptOrder(accessToken: string, orderId: string): Promise<DriverOrderRow> {
@@ -532,7 +555,8 @@ export async function driverCompleteOrder(
   accessToken: string,
   orderId: string,
   point?: { lat: number; lng: number; accuracy?: number } | null,
-  pathMeters?: number
+  pathMeters?: number,
+  pathPoints?: Array<{ lat: number; lng: number; at: number }>
 ): Promise<DriverOrderRow> {
   const res = await driverFetchWithRefresh(
     `/orders/${encodeURIComponent(orderId)}/complete`,
@@ -541,7 +565,16 @@ export async function driverCompleteOrder(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         ...(point ? { lat: point.lat, lng: point.lng, accuracy: point.accuracy } : {}),
-        ...(pathMeters != null && Number.isFinite(pathMeters) ? { pathMeters: Math.round(pathMeters) } : {})
+        ...(pathMeters != null && Number.isFinite(pathMeters) ? { pathMeters: Math.round(pathMeters) } : {}),
+        ...(pathPoints && pathPoints.length >= 2
+          ? {
+              pathPoints: pathPoints.slice(0, 4_000).map((item) => ({
+                lat: item.lat,
+                lng: item.lng,
+                at: item.at
+              }))
+            }
+          : {})
       })
     },
     accessToken
@@ -569,6 +602,7 @@ export interface DriverSocketOrderPayload {
   status: string;
   broadcastTarget: string;
   vehicleRequirement: DriverOrderVehicleRequirement;
+  vehicleCondition?: DriverVehicleCondition;
   notes: string | null;
   createdAt: string;
 }
@@ -584,6 +618,7 @@ export function socketPayloadToDriverOrderRow(p: DriverSocketOrderPayload): Driv
     status: p.status,
     broadcastTarget: p.broadcastTarget,
     vehicleRequirement: p.vehicleRequirement ?? "ANY",
+    vehicleCondition: p.vehicleCondition === "OLD" ? "OLD" : "NEW",
     notes: p.notes ?? null,
     createdAt: p.createdAt,
     coordinatorName: p.coordinatorName?.trim() || "—",

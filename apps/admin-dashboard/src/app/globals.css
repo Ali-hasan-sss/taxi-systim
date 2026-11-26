@@ -235,6 +235,40 @@ body {
   overflow: hidden;
 }
 
+.capture-alerts {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 16px 0;
+}
+
+.capture-alerts__item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #991b1b;
+}
+
+.capture-alerts__item p {
+  margin: 4px 0 0;
+}
+
+.capture-alerts__item button {
+  flex-shrink: 0;
+  border: 0;
+  border-radius: 8px;
+  padding: 8px 12px;
+  background: #991b1b;
+  color: #fff;
+  cursor: pointer;
+}
+
 .dashboard-navbar {
   flex-shrink: 0;
   z-index: 20;
@@ -1050,6 +1084,46 @@ body {
   line-height: 1.7;
 }
 
+.finance-topup-filters {
+  margin: 0 16px 16px;
+  position: relative;
+  z-index: 2;
+}
+
+.finance-page--topups {
+  flex: 0 0 auto;
+  min-height: auto;
+}
+
+.finance-topup-card {
+  flex: none;
+  overflow: visible;
+  max-height: none;
+}
+
+.finance-topup-search {
+  position: relative;
+  min-width: min(100%, 280px);
+}
+
+.finance-topup-scroll {
+  overflow: visible;
+  max-height: none;
+}
+
+.finance-topup-table {
+  font-size: 16px;
+}
+
+.finance-topup-table th,
+.finance-topup-table td {
+  padding: 16px 14px;
+}
+
+.finance-topup-table th {
+  font-size: 15px;
+}
+
 .finance-presets,
 .finance-filters,
 .finance-load-more {
@@ -1357,6 +1431,19 @@ body {
 
 .finance-table-card .data-table {
   font-size: 14.5px;
+}
+
+.finance-page--topups .finance-topup-card {
+  flex: none;
+  overflow: visible;
+  max-height: none;
+  min-height: 0;
+}
+
+.finance-page--topups .finance-topup-scroll {
+  overflow: visible;
+  max-height: none;
+  flex: none;
 }
 
 .finance-empty {
@@ -3200,6 +3287,34 @@ body {
 .orders-data-table__amount {
   font-weight: 700;
   white-space: nowrap;
+}
+
+.trip-route-modal {
+  max-width: 920px;
+}
+
+.trip-route-modal__summary {
+  margin: 0;
+  color: var(--brand-text-muted);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.trip-route-map {
+  height: 440px;
+  width: 100%;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid #e5e7eb;
+}
+
+.trip-route-empty {
+  margin: 0;
+  padding: 28px 16px;
+  text-align: center;
+  color: var(--brand-text-muted);
+  background: #f8fafc;
+  border-radius: 12px;
 }
 
 .orders-data-table__reason {

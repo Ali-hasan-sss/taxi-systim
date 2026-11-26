@@ -28,6 +28,8 @@ accountingRouter.post("/payments/settle-order", requireAuth, requireRole("ADMIN"
 accountingRouter.post("/payments/settle-filtered", requireAuth, requireRole("ADMIN"), accountingController.settleFilteredCommissions);
 accountingRouter.get("/driver-balances", requireAuth, requireRole("ADMIN"), accountingController.listDriverBalances);
 accountingRouter.post("/payments/settle-driver", requireAuth, requireRole("ADMIN"), accountingController.settleDriverBalance);
+accountingRouter.get("/prepaid-topups/export.xlsx", requireAuth, requireRole("ADMIN"), accountingController.exportPrepaidTopupsXlsx);
+accountingRouter.get("/prepaid-topups", requireAuth, requireRole("ADMIN"), accountingController.listPrepaidTopups);
 accountingRouter.post("/prepaid-topup", requireAuth, requireRole("ADMIN"), accountingController.recordPrepaidTopup);
 accountingRouter.get("/debts-dues", requireAuth, requireRole("ADMIN"), accountingController.listPaymentModeSettlements);
 accountingRouter.get("/debts-dues/export.xlsx", requireAuth, requireRole("ADMIN"), accountingController.exportDebtsDuesXlsx);

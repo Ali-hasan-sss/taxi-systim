@@ -4,6 +4,7 @@ dist
 .next
 .expo
 .env
+apps/telegram-bot/.local-stop
 *.log
 coverage
 apps/api/uploads

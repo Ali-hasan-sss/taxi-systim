@@ -43,6 +43,12 @@ enum OrderVehicleRequirement {
   VIP
 }
 
+/** حالة السيارة: جديدة أو قديمة */
+enum VehicleCondition {
+  NEW
+  OLD
+}
+
 enum OrderSource {
   APP
   WEB_PUBLIC
@@ -123,6 +129,8 @@ model Driver {
   vehicleNumber    String?
   vehicleBrand     String?
   vehicleKind      VehicleKind?
+  /** جديدة افتراضيًا للسائقين الحاليين */
+  vehicleCondition VehicleCondition @default(NEW)
   vehicleColor     String?
   isOnline         Boolean                 @default(false)
   isBusy           Boolean                 @default(false)
@@ -138,8 +146,24 @@ model Driver {
   payments         CommissionPayment[]
   transactions     FinancialTransaction[]
   paymentModeSettlementItems PaymentModeSettlementItem[]
+  captureAlerts    DriverCaptureAlert[]
   createdAt        DateTime                @default(now())
   updatedAt        DateTime                @updatedAt
+}
+
+/** تنبيه للأدمن: السائق يشغّل تطبيق التقاط طلبات فوق الشاشة */
+model DriverCaptureAlert {
+  id        String   @id @default(cuid())
+  driverId  String
+  /** overlay | accessibility */
+  kind      String
+  detail    String   @default("")
+  seenAt    DateTime?
+  driver    Driver   @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@index([driverId, createdAt])
+  @@index([seenAt, createdAt])
 }
 
 model Coordinator {
@@ -223,6 +247,8 @@ model Order {
   dropoffLng       Float?
   notes            String?
   vehicleRequirement OrderVehicleRequirement @default(ANY)
+  /** جديدة افتراضيًا حتى تبقى الطلبات الحالية ظاهرة لسائقي السيارات الجديدة */
+  vehicleCondition VehicleCondition @default(NEW)
   source           OrderSource    @default(APP)
   /** محادثة تيليغرام التي أُنشئ منها الطلب، لإرسال التحديثات للزبون */
   telegramChatId   String?
@@ -252,8 +278,10 @@ model Order {
   invoiceSentAt      DateTime?
   /** وقت إبلاغ المنسق بوصول السائق إلى موقع الزبون. ليس حالة طلب ولا يغيّر مسار التنفيذ. */
   driverAtCustomerNotifiedAt DateTime?
-  /** مسافة الرحلة بالأمتار من استلام الزبون حتى التوصيل. لطلبات تيليغرام. */
+  /** مسافة الرحلة بالأمتار من استلام الزبون حتى التوصيل. */
   tripDistanceMeters Int?
+  /** تُسعَّر عند التوصيل مثل بوت تيليغرام حسب مسار السائق. */
+  distanceFare Boolean @default(false)
   customer         Customer?    @relation(fields: [customerId], references: [id], onDelete: SetNull)
   promotion        Promotion?   @relation(fields: [promotionId], references: [id], onDelete: SetNull)
   promoRedemption  PromotionRedemption?
@@ -367,6 +395,8 @@ model SystemSettings {
   telegramBotEnabled Boolean     @default(true)
   /** وميض الشعار عند السائقين بينما يجهّز المنسق طلباً */
   orderDraftPulseEnabled Boolean @default(true)
+  /** غرامة إلغاء السائق للطلب بعد استلامه. 0 يعني بلا غرامة */
+  driverCancelFine Decimal       @default(100) @db.Decimal(10, 2)
   updatedByUserId String?
   createdAt       DateTime       @default(now())
   updatedAt       DateTime       @updatedAt

@@ -1,4 +1,4 @@
-import type { OrderBroadcastTarget, OrderSource, OrderStatus, OrderVehicleRequirement, Prisma } from "@prisma/client";
+import type { OrderBroadcastTarget, OrderSource, OrderStatus, OrderVehicleRequirement, Prisma, VehicleCondition } from "@prisma/client";
 
 const toNum = (d: Prisma.Decimal | number) => Number(d);
 
@@ -25,6 +25,7 @@ export function orderToSocketPayload(order: {
   status: OrderStatus;
   broadcastTarget: OrderBroadcastTarget;
   vehicleRequirement: OrderVehicleRequirement;
+  vehicleCondition?: VehicleCondition | null;
   source?: OrderSource;
   driversNotifiedAt?: Date | null;
   notes: string | null;
@@ -45,6 +46,7 @@ export function orderToSocketPayload(order: {
     status: order.status,
     broadcastTarget: order.broadcastTarget,
     vehicleRequirement: order.vehicleRequirement,
+    vehicleCondition: order.vehicleCondition ?? "NEW",
     source: order.source,
     driversNotifiedAt: order.driversNotifiedAt?.toISOString() ?? null,
     notes: order.notes,

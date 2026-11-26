@@ -84,6 +84,9 @@ function vehicleRequirementLabel(requirement?: string | null): string {
 }
 
 function orderMatchesDriver(order: AdminOrderRoomRow, driver: AdminLiveDriver): boolean {
+  const orderCondition = order.vehicleCondition === "OLD" ? "OLD" : "NEW";
+  const driverCondition = driver.vehicleCondition === "OLD" ? "OLD" : "NEW";
+  if (orderCondition !== driverCondition) return false;
   const requirement = order.vehicleRequirement ?? "ANY";
   if (requirement === "ANY") return true;
   if (!driver.vehicleKind) return false;

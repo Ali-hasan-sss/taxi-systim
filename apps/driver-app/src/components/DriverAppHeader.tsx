@@ -312,7 +312,7 @@ export function DriverAppHeader() {
               logoSource={logoSource}
               appName={appName}
               nameColor={theme.colors.text}
-              accessibilityLabel={appName || "تطبيق السائق"}
+              accessibilityLabel={appName || "كابتن برو"}
             />
           </LogoPreparingPulse>
         </View>

@@ -179,6 +179,28 @@ export const accountingController = {
     }
   },
 
+  async listPrepaidTopups(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const query = listDriverFinesQueryDto.parse(req.query);
+      res.json(await accountingService.listPrepaidTopups(query));
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async exportPrepaidTopupsXlsx(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const query = listDriverFinesQueryDto.parse(req.query);
+      const file = await accountingService.buildPrepaidTopupsExportXlsx(query);
+      res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+      res.setHeader("Content-Disposition", buildSafeContentDisposition(file.filename));
+      res.setHeader("Cache-Control", "no-store");
+      res.status(200).end(file.buffer);
+    } catch (err) {
+      next(err);
+    }
+  },
+
   async recordPrepaidTopup(req: AuthRequest, res: Response, next: NextFunction) {
     try {
       const dto = prepaidTopupDto.parse(req.body);

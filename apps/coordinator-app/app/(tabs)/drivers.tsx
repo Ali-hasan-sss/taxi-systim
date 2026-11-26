@@ -23,7 +23,8 @@ import {
   coordinatorLiveDrivers,
   getSocketOrigin,
   type LiveDriverDto,
-  type LiveDriverStatusFilter
+  type LiveDriverStatusFilter,
+  type VehicleCondition
 } from "../../src/lib/api";
 import { feedback } from "../../src/lib/feedback";
 import { useOrderDraftSignal } from "../../src/lib/order-draft-signal";
@@ -518,6 +519,32 @@ export default function DriversTab() {
       fontSize: 15,
       ...rtlText
     },
+    quickChoiceRow: {
+      flexDirection: "row-reverse" as const,
+      gap: 8
+    },
+    quickChoice: {
+      flex: 1,
+      alignItems: "center" as const,
+      paddingVertical: 10,
+      borderRadius: 12,
+      borderWidth: 1,
+      borderColor: t.colors.border,
+      backgroundColor: t.colors.chipBg
+    },
+    quickChoiceOn: {
+      borderColor: t.colors.chipActiveBorder,
+      backgroundColor: t.colors.accentSoft
+    },
+    quickChoiceText: {
+      color: t.colors.chipText,
+      fontWeight: "700" as const,
+      ...rtlText
+    },
+    quickChoiceTextOn: {
+      color: t.mode === "light" ? t.colors.primaryDark : t.colors.chipActiveText,
+      fontWeight: "800" as const
+    },
     quickHint: {
       marginTop: 12,
       fontSize: 12,
@@ -582,6 +609,7 @@ export default function DriversTab() {
   const [quickTo, setQuickTo] = useState("");
   const [quickPhone, setQuickPhone] = useState("");
   const [quickAmount, setQuickAmount] = useState("");
+  const [quickCondition, setQuickCondition] = useState<VehicleCondition>("NEW");
   const [quickSubmitting, setQuickSubmitting] = useState(false);
   const quickDrafting =
     quickOpen && [quickFrom, quickTo, quickPhone, quickAmount].some((value) => value.trim().length > 0);
@@ -732,6 +760,7 @@ export default function DriversTab() {
     setQuickTo("");
     setQuickPhone("");
     setQuickAmount("");
+    setQuickCondition(driver.vehicleCondition === "OLD" ? "OLD" : "NEW");
     setQuickOpen(true);
   };
 
@@ -776,6 +805,7 @@ export default function DriversTab() {
         customerPhone: quickPhone.trim(),
         amount,
         broadcastTarget: "ALL",
+        vehicleCondition: quickCondition,
         assignToDriverId: quickDriver.driverId
       });
       feedback.success(`تم إنشاء الطلب وإسناده إلى ${quickDriver.fullName}.`, "تم الإسناد");
@@ -985,6 +1015,21 @@ export default function DriversTab() {
                 keyboardType="phone-pad"
                 editable={!quickSubmitting}
               />
+              <Text style={styles.quickLabel}>حالة السيارة</Text>
+              <View style={styles.quickChoiceRow}>
+                <Pressable
+                  onPress={() => setQuickCondition("NEW")}
+                  style={[styles.quickChoice, quickCondition === "NEW" && styles.quickChoiceOn]}
+                >
+                  <Text style={[styles.quickChoiceText, quickCondition === "NEW" && styles.quickChoiceTextOn]}>جديدة</Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => setQuickCondition("OLD")}
+                  style={[styles.quickChoice, quickCondition === "OLD" && styles.quickChoiceOn]}
+                >
+                  <Text style={[styles.quickChoiceText, quickCondition === "OLD" && styles.quickChoiceTextOn]}>قديمة</Text>
+                </Pressable>
+              </View>
               <Text style={styles.quickLabel}>التكلفة</Text>
               <TextInput
                 value={quickAmount}

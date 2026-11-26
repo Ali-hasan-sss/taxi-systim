@@ -4,6 +4,9 @@ const STORAGE_KEY = "telegram-trip-odometer";
 const MIN_STEP_METERS = 12;
 const MAX_SPEED_MPS = 45;
 const MAX_TRIP_METERS = 200_000;
+const MAX_PATH_POINTS = 4_000;
+
+export type TripPathPoint = { lat: number; lng: number; at: number };
 
 type OdometerState = {
   orderId: string;
@@ -11,6 +14,7 @@ type OdometerState = {
   lastLat: number | null;
   lastLng: number | null;
   lastAt: number;
+  points: TripPathPoint[];
 };
 
 let memory: OdometerState | null = null;
@@ -35,7 +39,18 @@ async function ensureLoaded() {
     if (!raw) return;
     const parsed = JSON.parse(raw) as OdometerState;
     if (parsed && typeof parsed.orderId === "string" && Number.isFinite(parsed.meters)) {
-      memory = parsed;
+      memory = {
+        ...parsed,
+        points: Array.isArray(parsed.points)
+          ? parsed.points.filter(
+              (point) =>
+                point &&
+                Number.isFinite(point.lat) &&
+                Number.isFinite(point.lng) &&
+                Number.isFinite(point.at)
+            )
+          : []
+      };
     }
   } catch {
     memory = null;
@@ -59,12 +74,14 @@ async function persist() {
 export function beginTripOdometer(orderId: string, fix?: { lat: number; lng: number } | null) {
   return enqueue(async () => {
     await ensureLoaded();
+    const now = Date.now();
     memory = {
       orderId,
       meters: 0,
       lastLat: fix?.lat ?? null,
       lastLng: fix?.lng ?? null,
-      lastAt: Date.now()
+      lastAt: now,
+      points: fix ? [{ lat: fix.lat, lng: fix.lng, at: now }] : []
     };
     await persist();
   });
@@ -79,12 +96,13 @@ export function noteTripMovement(orderId: string, lat: number, lng: number, at =
   return enqueue(async () => {
     await ensureLoaded();
     if (!memory || memory.orderId !== orderId) {
-      memory = { orderId, meters: 0, lastLat: lat, lastLng: lng, lastAt: at };
+      memory = { orderId, meters: 0, lastLat: lat, lastLng: lng, lastAt: at, points: [{ lat, lng, at }] };
       await persist();
       return;
     }
+    if (!Array.isArray(memory.points)) memory = { ...memory, points: [] };
     if (memory.lastLat == null || memory.lastLng == null) {
-      memory = { ...memory, lastLat: lat, lastLng: lng, lastAt: at };
+      memory = { ...memory, lastLat: lat, lastLng: lng, lastAt: at, points: [...memory.points, { lat, lng, at }] };
       await persist();
       return;
     }
@@ -92,21 +110,34 @@ export function noteTripMovement(orderId: string, lat: number, lng: number, at =
     const seconds = Math.max(0, (at - memory.lastAt) / 1000);
     if (meters < MIN_STEP_METERS) return;
     if (seconds >= 2 && meters / seconds > MAX_SPEED_MPS) return;
+    const points = [...memory.points, { lat, lng, at }];
     memory = {
       orderId,
       meters: Math.min(MAX_TRIP_METERS, memory.meters + meters),
       lastLat: lat,
       lastLng: lng,
-      lastAt: at
+      lastAt: at,
+      points: points.length > MAX_PATH_POINTS ? thinPath(points) : points
     };
     await persist();
   });
+}
+
+function thinPath(points: TripPathPoint[]): TripPathPoint[] {
+  const kept = points.filter((_, index) => index === 0 || index === points.length - 1 || index % 2 === 0);
+  return kept.length > MAX_PATH_POINTS ? thinPath(kept) : kept;
 }
 
 export function readTripMeters(orderId: string): Promise<number> {
   return enqueue(async () => {
     await ensureLoaded();
   }).then(() => (memory?.orderId === orderId ? Math.round(memory.meters) : 0));
+}
+
+export function readTripPath(orderId: string): Promise<TripPathPoint[]> {
+  return enqueue(async () => {
+    await ensureLoaded();
+  }).then(() => (memory?.orderId === orderId ? memory.points.map((point) => ({ ...point })) : []));
 }
 
 export function clearTripOdometer(orderId: string) {

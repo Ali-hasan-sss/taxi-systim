@@ -138,12 +138,16 @@ export function notifyDriverCompensation(driverId: string, amount: number) {
   });
 }
 
-export function notifyDriverFine(driverId: string, amount: number) {
+export function notifyDriverFine(driverId: string, amount: number, remainderDebt = 0) {
+  const remainder = Number.isFinite(remainderDebt) && remainderDebt > 0 ? remainderDebt : 0;
   scheduleDriverNotification({
     driverId,
     type: DRIVER_NOTIFICATION_TYPE.FINE,
     title: "غرامة جديدة",
-    body: `تم تسجيل غرامة بقيمة ${formatSyp(amount)}.`
+    body:
+      remainder > 0
+        ? `تم تسجيل غرامة ${formatSyp(amount)}. خُصم الرصيد، والمتبقي ${formatSyp(remainder)} دين يُخصم عند الشحن.`
+        : `تم تسجيل غرامة بقيمة ${formatSyp(amount)}.`
   });
 }
 
@@ -292,12 +296,21 @@ export function notifyDriverPrepaidCleared(driverId: string) {
   });
 }
 
-export function notifyDriverPrepaidTopup(driverId: string, amount: number) {
+export function notifyDriverPrepaidTopup(
+  driverId: string,
+  amount: number,
+  debtPaid = 0,
+  prepaidCredit = 0
+) {
+  const paidDebt = Number.isFinite(debtPaid) && debtPaid > 0 ? debtPaid : 0;
   scheduleDriverNotification({
     driverId,
     type: DRIVER_NOTIFICATION_TYPE.COMMISSION_PAID,
     title: "شحن رصيد مسبق",
-    body: `تم شحن رصيدك بمبلغ ${formatSyp(amount)}.`
+    body:
+      paidDebt > 0
+        ? `تم شحن ${formatSyp(amount)}. خُصم ${formatSyp(paidDebt)} من الدين، والرصيد الحالي ${formatSyp(prepaidCredit)}.`
+        : `تم شحن رصيدك بمبلغ ${formatSyp(amount)}.`
   });
 }
 

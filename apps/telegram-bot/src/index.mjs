@@ -518,8 +518,13 @@ async function poll() {
   }
 }
 
+const localBotStopped = fs.existsSync(new URL("../.local-stop", import.meta.url));
+
 if (!token || !secret) {
   console.log("بوت تيليغرام بانتظار TELEGRAM_BOT_TOKEN و TELEGRAM_BOT_SECRET في ملف .env");
+  setInterval(() => undefined, 60_000);
+} else if (localBotStopped) {
+  console.log("بوت تيليغرام المحلي متوقف");
   setInterval(() => undefined, 60_000);
 } else {
   console.log("بوت تيليغرام يعمل");

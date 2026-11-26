@@ -569,6 +569,7 @@ export default function EmployeeDetailPage() {
     profile.role === "DRIVER" && profile.driver
       ? [
           profile.driver.vehicleBrand,
+          profile.driver.vehicleCondition === "OLD" ? "قديمة" : "جديدة",
           profile.driver.vehicleKind ? vehicleKindText[profile.driver.vehicleKind] : null,
           profile.driver.vehicleColor,
           profile.driver.vehicleNumber ? `لوحة: ${profile.driver.vehicleNumber}` : null

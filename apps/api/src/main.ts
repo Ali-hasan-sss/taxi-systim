@@ -24,7 +24,7 @@ app.set("trust proxy", 1);
 app.use(helmet());
 // طلب المستخدم: السماح بجميع الأصول مؤقتًا لتجاوز مشاكل CORS على الويب والتطبيق.
 app.use(cors({ origin: "*", methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"], allowedHeaders: "*" }));
-app.use(express.json());
+app.use(express.json({ limit: "2mb" }));
 app.use(morgan("combined"));
 
 app.get("/health", (_req, res) => res.json({ ok: true }));

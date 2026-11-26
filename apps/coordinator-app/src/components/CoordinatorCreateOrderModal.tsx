@@ -18,7 +18,8 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   coordinatorCreateOrder,
-  type OrderVehicleRequirement
+  type OrderVehicleRequirement,
+  type VehicleCondition
 } from "../lib/api";
 import { feedback } from "../lib/feedback";
 import { useOrderDraftSignal } from "../lib/order-draft-signal";
@@ -36,6 +37,8 @@ function resetOrderForm(setters: {
   setAmountText: (v: string) => void;
   setOrderNotes: (v: string) => void;
   setVehicleRequirement: (v: OrderVehicleRequirement) => void;
+  setVehicleCondition: (v: VehicleCondition) => void;
+  setPricingMode: (v: "auto" | "manual") => void;
 }) {
   setters.setFromAddr("");
   setters.setToAddr("");
@@ -43,6 +46,8 @@ function resetOrderForm(setters: {
   setters.setAmountText("");
   setters.setOrderNotes("");
   setters.setVehicleRequirement("ANY");
+  setters.setVehicleCondition("NEW");
+  setters.setPricingMode("manual");
 }
 
 export function CoordinatorCreateOrderModal({
@@ -164,6 +169,11 @@ export function CoordinatorCreateOrderModal({
       color: t.mode === "light" ? t.colors.primaryDark : t.colors.chipActiveText,
       fontWeight: "800" as const
     },
+    fareChoice: {
+      flexGrow: 1,
+      flexBasis: "46%" as const,
+      alignItems: "center" as const
+    },
     submit: {
       marginTop: 20,
       marginBottom: 24,
@@ -187,8 +197,10 @@ export function CoordinatorCreateOrderModal({
   const [toAddr, setToAddr] = useState("");
   const [phone, setPhone] = useState("");
   const [amountText, setAmountText] = useState("");
+  const [pricingMode, setPricingMode] = useState<"auto" | "manual">("manual");
   const [orderNotes, setOrderNotes] = useState("");
   const [vehicleRequirement, setVehicleRequirement] = useState<OrderVehicleRequirement>("ANY");
+  const [vehicleCondition, setVehicleCondition] = useState<VehicleCondition>("NEW");
   const [submitting, setSubmitting] = useState(false);
 
   const orderFromRef = useRef<TextInputRef>(null);
@@ -242,7 +254,9 @@ export function CoordinatorCreateOrderModal({
         setPhone,
         setAmountText,
         setOrderNotes,
-        setVehicleRequirement
+        setVehicleRequirement,
+        setVehicleCondition,
+        setPricingMode
       });
       setSubmitting(false);
       setAndroidKeyboardPad(0);
@@ -270,8 +284,9 @@ export function CoordinatorCreateOrderModal({
       return;
     }
 
+    const autoFare = pricingMode === "auto";
     const amount = Number(amountText.replace(",", ".").trim());
-    if (!Number.isFinite(amount) || amount <= 0) {
+    if (!autoFare && (!Number.isFinite(amount) || amount <= 0)) {
       feedback.warning("أدخل تكلفة الطلب رقمًا صالحًا أكبر من صفر.");
       return;
     }
@@ -290,9 +305,10 @@ export function CoordinatorCreateOrderModal({
         pickupAddress: fromAddr.trim(),
         dropoffAddress: toAddr.trim(),
         customerPhone: phone.trim(),
-        amount,
+        ...(autoFare ? { distanceFare: true } : { amount }),
         broadcastTarget: "ALL",
         vehicleRequirement,
+        vehicleCondition,
         notes: orderNotes.trim() || undefined
       });
       feedback.success(
@@ -351,8 +367,25 @@ export function CoordinatorCreateOrderModal({
               </Pressable>
             </View>
             <Text style={styles.modalSubtitle}>
-              يُبث الطلب فور الحفظ إلى جميع السائقين المؤهلين حسب نوع السيارة أدناه.
+              يُبث الطلب للسائقين المطابقين لحالة السيارة ونوعها.
             </Text>
+            <View style={styles.scrollGap} />
+
+            <Text style={styles.label}>حالة السيارة</Text>
+            <View style={styles.row}>
+              <Pressable
+                onPress={() => setVehicleCondition("NEW")}
+                style={[styles.chip, styles.fareChoice, vehicleCondition === "NEW" && styles.chipOn]}
+              >
+                <Text style={[styles.chipText, vehicleCondition === "NEW" && styles.chipTextOn]}>جديدة</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => setVehicleCondition("OLD")}
+                style={[styles.chip, styles.fareChoice, vehicleCondition === "OLD" && styles.chipOn]}
+              >
+                <Text style={[styles.chipText, vehicleCondition === "OLD" && styles.chipTextOn]}>قديمة</Text>
+              </Pressable>
+            </View>
             <View style={styles.scrollGap} />
 
             <Text style={styles.label}>نوع السيارة المطلوب</Text>
@@ -431,11 +464,31 @@ export function CoordinatorCreateOrderModal({
                 returnKeyType="next"
                 blurOnSubmit={false}
                 onFocus={handleFieldFocus("phone")}
-                onSubmitEditing={() => focusField(orderAmountRef, "amount")}
+                onSubmitEditing={() =>
+                  pricingMode === "manual" ? focusField(orderAmountRef, "amount") : focusField(orderNotesRef, "notes")
+                }
               />
             </View>
             <View style={styles.scrollGap} />
 
+            <Text style={styles.label}>تسعير الطلب</Text>
+            <View style={styles.row}>
+              <Pressable
+                onPress={() => setPricingMode("auto")}
+                style={[styles.chip, styles.fareChoice, pricingMode === "auto" && styles.chipOn]}
+              >
+                <Text style={[styles.chipText, pricingMode === "auto" && styles.chipTextOn]}>تسعير آلي</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => setPricingMode("manual")}
+                style={[styles.chip, styles.fareChoice, pricingMode === "manual" && styles.chipOn]}
+              >
+                <Text style={[styles.chipText, pricingMode === "manual" && styles.chipTextOn]}>تسعير يدوي</Text>
+              </Pressable>
+            </View>
+            <View style={styles.scrollGap} />
+
+            {pricingMode === "manual" ? (
             <View onLayout={trackFieldLayout("amount")}>
               <Text style={styles.label}>تكلفة الطلب</Text>
               <TextInput
@@ -452,6 +505,11 @@ export function CoordinatorCreateOrderModal({
                 onSubmitEditing={() => focusField(orderNotesRef, "notes")}
               />
             </View>
+            ) : (
+            <Text style={styles.modalSubtitle}>
+              تُحسب الأجرة مثل بوت تيليغرام: أجرة أول 2 كم من إعدادات الأدمن، ثم سعر كل 100 متر بعدها، حسب مسار السائق من استلام الزبون حتى التوصيل.
+            </Text>
+            )}
             <View style={styles.scrollGap} />
 
             <View onLayout={trackFieldLayout("notes")} collapsable={false}>

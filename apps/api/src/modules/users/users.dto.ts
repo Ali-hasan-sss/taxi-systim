@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { VehicleKind } from "@prisma/client";
+import { VehicleCondition, VehicleKind } from "@prisma/client";
 import { isValidPhoneDigits, normalizePhoneDigits } from "../../shared/phone";
 
 export const roleEnum = z.enum(["ADMIN", "COORDINATOR", "DRIVER"]);
@@ -8,6 +8,7 @@ const driverProfileDto = z
   .object({
     vehicleBrand: z.string().max(120).optional().nullable(),
     vehicleKind: z.nativeEnum(VehicleKind).optional().nullable(),
+    vehicleCondition: z.nativeEnum(VehicleCondition).optional().nullable(),
     vehicleColor: z.string().max(80).optional().nullable(),
     /** رقم لوحة السيارة */
     plateNumber: z.string().max(40).optional().nullable(),
@@ -95,6 +96,7 @@ const bulkDriverRowDto = z
     password: z.string().min(6),
     vehicleBrand: z.string().max(120).optional().nullable(),
     vehicleKind: z.nativeEnum(VehicleKind).optional().nullable(),
+    vehicleCondition: z.nativeEnum(VehicleCondition).optional().nullable(),
     vehicleColor: z.string().max(80).optional().nullable(),
     plateNumber: z.string().max(40).optional().nullable()
   })

@@ -174,7 +174,7 @@ export function CoordinatorAppHeader() {
             logoSource={logoSource}
             appName={appName}
             nameColor={theme.colors.text}
-            accessibilityLabel={appName || "منسق التكسي"}
+            accessibilityLabel={appName || "منسق برو"}
           />
         </View>
         <View style={styles.topBarActions}>

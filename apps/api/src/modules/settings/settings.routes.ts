@@ -180,6 +180,29 @@ settingsRouter.patch("/telegram", requireAuth, requireRole("ADMIN"), async (req:
   }
 });
 
+settingsRouter.patch("/driver-cancel-fine", requireAuth, requireRole("ADMIN"), async (req: AuthRequest, res, next) => {
+  try {
+    const raw = (req.body as { amount?: number })?.amount;
+    const amount = Number(raw);
+    if (!Number.isFinite(amount) || amount < 0 || amount > 99_999_999.99) {
+      res.status(400).json({ message: "غرامة الإلغاء يجب أن تكون رقمًا غير سالب" });
+      return;
+    }
+    const current = await prisma.systemSettings.findUnique({ where: { key: "commission" } });
+    if (!current) {
+      res.status(400).json({ message: "احفظ إعدادات العمولة أولًا" });
+      return;
+    }
+    const setting = await prisma.systemSettings.update({
+      where: { id: current.id },
+      data: { driverCancelFine: Math.round(amount * 100) / 100 }
+    });
+    res.json(setting);
+  } catch (err) {
+    next(err);
+  }
+});
+
 settingsRouter.patch("/order-draft-pulse", requireAuth, requireRole("ADMIN"), async (req: AuthRequest, res, next) => {
   try {
     const enabled = (req.body as { enabled?: boolean })?.enabled;

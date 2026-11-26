@@ -1,4 +1,4 @@
-import { OrderBroadcastTarget, OrderSource, OrderVehicleRequirement } from "@prisma/client";
+import { OrderBroadcastTarget, OrderSource, OrderVehicleRequirement, VehicleCondition } from "@prisma/client";
 import { prisma } from "../../shared/prisma";
 import { AppError } from "../../shared/app-error";
 import { nearestLandmarkName } from "../../shared/reverse-geocode";
@@ -130,6 +130,7 @@ export async function createTelegramOrder(input: {
       pickupLat: hasPoint ? input.pickupLat : undefined,
       pickupLng: hasPoint ? input.pickupLng : undefined,
       vehicleRequirement: OrderVehicleRequirement.ANY,
+      vehicleCondition: VehicleCondition.NEW,
       broadcastTarget: OrderBroadcastTarget.ALL
     },
     { source: OrderSource.TELEGRAM, skipPromotions: true }

@@ -1,4 +1,4 @@
-import { OrderSource, OrderStatus } from "@prisma/client";
+import { OrderStatus } from "@prisma/client";
 import { haversineMeters, isTeleport, isUsableGps, TRIP_MAX_ACCURACY_METERS } from "../../shared/gps-point";
 import { prisma } from "../../shared/prisma";
 import { pathDistanceMeters } from "./telegram-fare";
@@ -19,7 +19,8 @@ async function startedTelegramOrderId(driverId: string): Promise<string | null> 
   const cached = activeTrips.get(driverId);
   if (cached && cached.expiresAt > Date.now()) return cached.orderId;
   const order = await prisma.order.findFirst({
-    where: { driverId, status: OrderStatus.STARTED, source: OrderSource.TELEGRAM },
+    where: { driverId, status: OrderStatus.STARTED },
+    orderBy: [{ startedAt: "desc" }, { id: "desc" }],
     select: { id: true }
   });
   const entry: CacheEntry = {
@@ -73,6 +74,26 @@ export async function recordTelegramTripPoint(
     lastLat: lat,
     lastLng: lng,
     lastAt: now
+  });
+}
+
+/** يستبدل أثر السيرفر بمسار الهاتف حتى لا يُختصر الخط عند العودة قرب الانطلاق. */
+export async function replaceOrderPathFromDevice(
+  driverId: string,
+  orderId: string,
+  points: Array<{ lat: number; lng: number; at?: number }>
+): Promise<void> {
+  if (points.length < 2) return;
+  const base = Date.now();
+  await prisma.driverLocationHistory.deleteMany({ where: { orderId } });
+  await prisma.driverLocationHistory.createMany({
+    data: points.map((point, index) => ({
+      driverId,
+      orderId,
+      lat: point.lat,
+      lng: point.lng,
+      recordedAt: new Date((Number.isFinite(point.at) ? point.at! : base) + index)
+    }))
   });
 }
 

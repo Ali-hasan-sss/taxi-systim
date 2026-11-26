@@ -40,6 +40,8 @@ export default function SettingsPage() {
   const [telegramSaving, setTelegramSaving] = useState(false);
   const [orderDraftPulseEnabled, setOrderDraftPulseEnabled] = useState(true);
   const [orderDraftPulseSaving, setOrderDraftPulseSaving] = useState(false);
+  const [driverCancelFine, setDriverCancelFine] = useState("100");
+  const [driverCancelFineSaving, setDriverCancelFineSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
   const [adminName, setAdminName] = useState("");
@@ -105,6 +107,7 @@ export default function SettingsPage() {
           setTelegramPer100mFare(String(setting.telegramPer100mFare ?? "10"));
           setTelegramBotEnabled(setting.telegramBotEnabled !== false);
           setOrderDraftPulseEnabled(setting.orderDraftPulseEnabled !== false);
+          setDriverCancelFine(String(setting.driverCancelFine ?? "100"));
           const mode = setting.paymentMode === "PREPAID" ? "PREPAID" : "POSTPAID";
           setPaymentMode(mode);
           setSavedPaymentMode(mode);
@@ -217,6 +220,33 @@ export default function SettingsPage() {
   const submitCommission = async (e: FormEvent) => {
     e.preventDefault();
     await saveCommission(false);
+  };
+
+  const submitDriverCancelFine = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!token) return;
+    const parsed = Number(driverCancelFine.trim().replace(",", "."));
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      setError("غرامة الإلغاء يجب أن تكون رقمًا غير سالب.");
+      return;
+    }
+    setDriverCancelFineSaving(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const updated = await api.updateDriverCancelFine(token, parsed);
+      setDriverCancelFine(String(updated.driverCancelFine ?? parsed));
+      setNotice(parsed === 0 ? "تم إلغاء غرامة إلغاء الطلب." : "تم حفظ غرامة إلغاء الطلب.");
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "فشل تحديث غرامة الإلغاء";
+      if (message === "SESSION_EXPIRED") {
+        handleSessionExpired();
+        return;
+      }
+      setError(message);
+    } finally {
+      setDriverCancelFineSaving(false);
+    }
   };
 
   const toggleOrderDraftPulse = async () => {
@@ -495,6 +525,32 @@ export default function SettingsPage() {
             <div className="settings-actions">
               <button type="submit" className="btn btn-primary" disabled={commissionSaving}>
                 {commissionSaving ? "جارٍ الحفظ..." : "حفظ العمولة"}
+              </button>
+            </div>
+          </form>
+        </article>
+
+        <article className="card settings-card">
+          <h3 className="settings-card__title">غرامة إلغاء الطلب</h3>
+          <p className="settings-card__hint">
+            تُسجَّل على السائق عندما يلغي طلباً بعد استلامه. ضع 0 لإلغاء الغرامة. إلغاء المنسق أو الأدمن لا يغرّم السائق.
+          </p>
+          <form className="settings-form" onSubmit={submitDriverCancelFine}>
+            <label className="settings-field">
+              <span>قيمة الغرامة (ل.س)</span>
+              <input
+                className="input-styled"
+                type="number"
+                min="0"
+                step="1"
+                value={driverCancelFine}
+                onChange={(e) => setDriverCancelFine(e.target.value)}
+                placeholder="مثال: 100"
+              />
+            </label>
+            <div className="settings-actions">
+              <button type="submit" className="btn btn-primary" disabled={driverCancelFineSaving}>
+                {driverCancelFineSaving ? "جارٍ الحفظ..." : "حفظ الغرامة"}
               </button>
             </div>
           </form>

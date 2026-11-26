@@ -1,5 +1,5 @@
 import type { Server, Socket } from "socket.io";
-import { OrderBroadcastTarget, OrderStatus, OrderVehicleRequirement, VehicleKind, type Order } from "@prisma/client";
+import { OrderBroadcastTarget, OrderStatus, OrderVehicleRequirement, VehicleCondition, VehicleKind, type Order } from "@prisma/client";
 import { chatSocketEvents, socketEvents } from "@taxi/config";
 import { CHAT_GLOBAL_ROOM, emitChatReceipt } from "./modules/chat/chat-socket";
 import { chatService } from "./modules/chat/chat.service";
@@ -16,7 +16,7 @@ import {
 import { isNativeMobileUserAgent, readHandshakeAppMeta } from "./shared/mobile-app-version-guard";
 import { redis, redisEnabled } from "./shared/redis";
 import { orderToSocketPayload } from "./modules/orders/order-socket-payload";
-import { driverMatchesOrderVehicle, driverWhereMatchesOrderVehicle } from "./modules/orders/order-vehicle-filter";
+import { driverMatchesOrderAudience, driverWhereMatchesOrderAudience } from "./modules/orders/order-vehicle-filter";
 import { recordTelegramTripPoint } from "./modules/telegram/trip-track";
 import { isTeleport, isUsableGps } from "./shared/gps-point";
 import {
@@ -98,12 +98,21 @@ function holdOrderDraftAfterDisconnect(io: Server, socketId: string) {
     }, ORDER_DRAFT_DISCONNECT_GRACE_MS)
   );
 }
-/** طلبات تتطلب سيارة عامة فقط */
-const ROOM_ORDER_VEHICLE_PUBLIC = "orders:vehicle:public";
-/** طلبات تتطلب سيارة خاصة فقط */
-const ROOM_ORDER_VEHICLE_PRIVATE = "orders:vehicle:private";
-/** طلبات تتطلب سيارة VIP فقط */
-const ROOM_ORDER_VEHICLE_VIP = "orders:vehicle:vip";
+/** غرف قديمة تُغادَر عند إعادة الاتصال حتى لا يصل طلب لنوع السيارة دون حالتها */
+const LEGACY_VEHICLE_ROOMS = ["orders:vehicle:public", "orders:vehicle:private", "orders:vehicle:vip"];
+const ROOM_CONDITION_NEW = "orders:condition:new";
+const ROOM_CONDITION_OLD = "orders:condition:old";
+const VEHICLE_CONDITION_ROOMS: Record<VehicleKind, Record<VehicleCondition, string>> = {
+  [VehicleKind.PUBLIC]: { [VehicleCondition.NEW]: "orders:vehicle:public:new", [VehicleCondition.OLD]: "orders:vehicle:public:old" },
+  [VehicleKind.PRIVATE]: { [VehicleCondition.NEW]: "orders:vehicle:private:new", [VehicleCondition.OLD]: "orders:vehicle:private:old" },
+  [VehicleKind.VIP]: { [VehicleCondition.NEW]: "orders:vehicle:vip:new", [VehicleCondition.OLD]: "orders:vehicle:vip:old" }
+};
+const ORDER_TARGET_ROOMS = [
+  ROOM_CONDITION_NEW,
+  ROOM_CONDITION_OLD,
+  ...Object.values(VEHICLE_CONDITION_ROOMS).flatMap((row) => Object.values(row)),
+  ...LEGACY_VEHICLE_ROOMS
+];
 /** غرفة تطبيقات المنسقين — لاستلام NEW_ORDER دون إرساله لكل السوكيتات */
 const ROOM_COORDINATORS = "coordinators";
 const DRIVER_LOCATION_MIN_INTERVAL_MS = Math.max(1_000, Number(process.env.DRIVER_LOCATION_MIN_INTERVAL_MS ?? 8_000));
@@ -159,16 +168,27 @@ async function getDriverBusyState(driverId: string): Promise<boolean> {
 }
 
 /** يعمل مع `Socket` المحلي ومع `RemoteSocket` الناتج عن `fetchSockets` */
+function leaveOrderTargetRooms(socket: { leave: (room: string) => void | Promise<void> }) {
+  for (const room of ORDER_TARGET_ROOMS) void socket.leave(room);
+}
+
 function syncOrderVehicleRooms(
   socket: { leave: (room: string) => void | Promise<void>; join: (room: string) => void | Promise<void> },
-  vehicleKind: VehicleKind | null
+  vehicleKind: VehicleKind | null,
+  vehicleCondition: VehicleCondition | null
 ) {
-  void socket.leave(ROOM_ORDER_VEHICLE_PUBLIC);
-  void socket.leave(ROOM_ORDER_VEHICLE_PRIVATE);
-  void socket.leave(ROOM_ORDER_VEHICLE_VIP);
-  if (vehicleKind === VehicleKind.PUBLIC) void socket.join(ROOM_ORDER_VEHICLE_PUBLIC);
-  else if (vehicleKind === VehicleKind.PRIVATE) void socket.join(ROOM_ORDER_VEHICLE_PRIVATE);
-  else if (vehicleKind === VehicleKind.VIP) void socket.join(ROOM_ORDER_VEHICLE_VIP);
+  leaveOrderTargetRooms(socket);
+  const condition = vehicleCondition ?? VehicleCondition.NEW;
+  void socket.join(condition === VehicleCondition.OLD ? ROOM_CONDITION_OLD : ROOM_CONDITION_NEW);
+  if (vehicleKind) void socket.join(VEHICLE_CONDITION_ROOMS[vehicleKind][condition]);
+}
+
+function orderBroadcastRoom(order: { vehicleRequirement: OrderVehicleRequirement; vehicleCondition?: VehicleCondition | null }): string {
+  const condition = order.vehicleCondition ?? VehicleCondition.NEW;
+  if (order.vehicleRequirement === OrderVehicleRequirement.PUBLIC) return VEHICLE_CONDITION_ROOMS[VehicleKind.PUBLIC][condition];
+  if (order.vehicleRequirement === OrderVehicleRequirement.PRIVATE) return VEHICLE_CONDITION_ROOMS[VehicleKind.PRIVATE][condition];
+  if (order.vehicleRequirement === OrderVehicleRequirement.VIP) return VEHICLE_CONDITION_ROOMS[VehicleKind.VIP][condition];
+  return condition === VehicleCondition.OLD ? ROOM_CONDITION_OLD : ROOM_CONDITION_NEW;
 }
 
 async function eligibleOnlineDriverDbIdsForOrderVehicle(order: Order): Promise<string[]> {
@@ -176,7 +196,7 @@ async function eligibleOnlineDriverDbIdsForOrderVehicle(order: Order): Promise<s
     where: {
       isOnline: true,
       user: { isActive: true },
-      ...driverWhereMatchesOrderVehicle(order.vehicleRequirement)
+      ...driverWhereMatchesOrderAudience(order)
     },
     select: { id: true }
   });
@@ -202,16 +222,17 @@ async function collectNewOrderTargetDriverDbIds(order: Order): Promise<string[]>
 
   const kindRows = await prisma.driver.findMany({
     where: { id: { in: withLoc.map((d) => d.driverId) } },
-    select: { id: true, vehicleKind: true }
+    select: { id: true, vehicleKind: true, vehicleCondition: true }
   });
-  const kindMap = new Map(kindRows.map((r) => [r.id, r.vehicleKind]));
+  const kindMap = new Map(kindRows.map((r) => [r.id, r]));
   const ranked = withLoc
     .map((d) => ({
       driverId: d.driverId,
       dKm: haversineKm(refLat, refLng, d.lat, d.lng),
-      vehicleKind: kindMap.get(d.driverId) ?? null
+      vehicleKind: kindMap.get(d.driverId)?.vehicleKind ?? null,
+      vehicleCondition: kindMap.get(d.driverId)?.vehicleCondition ?? null
     }))
-    .filter((d) => driverMatchesOrderVehicle(order.vehicleRequirement, d.vehicleKind))
+    .filter((d) => driverMatchesOrderAudience(order, d))
     .sort((a, b) => a.dKm - b.dKm);
   const top = ranked.slice(0, 3).map((d) => d.driverId);
   if (top.length === 0) {
@@ -307,12 +328,13 @@ export async function getConnectedOnlineDriverIds(io: Server): Promise<string[]>
 export async function resyncDriverOrderVehicleRooms(io: Server, driverDbId: string): Promise<void> {
   const row = await prisma.driver.findUnique({
     where: { id: driverDbId },
-    select: { vehicleKind: true }
+    select: { vehicleKind: true, vehicleCondition: true }
   });
   const vehicleKind = row?.vehicleKind ?? null;
+  const vehicleCondition = row?.vehicleCondition ?? VehicleCondition.NEW;
   const sockets = await io.in(`driver:${driverDbId}`).fetchSockets();
   for (const s of sockets) {
-    syncOrderVehicleRooms(s, vehicleKind);
+    syncOrderVehicleRooms(s, vehicleKind, vehicleCondition);
   }
 }
 
@@ -341,22 +363,7 @@ export async function broadcastNewOrder(io: Server, order: Order) {
   io.to(ROOM_COORDINATORS).emit(socketEvents.NEW_ORDER, payload);
 
   if (order.broadcastTarget === OrderBroadcastTarget.ALL) {
-    if (order.vehicleRequirement === OrderVehicleRequirement.ANY) {
-      io.to(ROOM_DRIVERS_ONLINE).emit(socketEvents.NEW_ORDER, payload);
-      return;
-    }
-    if (order.vehicleRequirement === OrderVehicleRequirement.PUBLIC) {
-      io.to(ROOM_ORDER_VEHICLE_PUBLIC).emit(socketEvents.NEW_ORDER, payload);
-      return;
-    }
-    if (order.vehicleRequirement === OrderVehicleRequirement.PRIVATE) {
-      io.to(ROOM_ORDER_VEHICLE_PRIVATE).emit(socketEvents.NEW_ORDER, payload);
-      return;
-    }
-    if (order.vehicleRequirement === OrderVehicleRequirement.VIP) {
-      io.to(ROOM_ORDER_VEHICLE_VIP).emit(socketEvents.NEW_ORDER, payload);
-      return;
-    }
+    io.to(orderBroadcastRoom(order)).emit(socketEvents.NEW_ORDER, payload);
     return;
   }
 
@@ -380,10 +387,10 @@ export async function getPushTargetDriverUserIdsForNewOrder(
     if (connected.length > 0) {
       const rows = await prisma.driver.findMany({
         where: { id: { in: connected }, user: { isActive: true } },
-        select: { id: true, vehicleKind: true }
+        select: { id: true, vehicleKind: true, vehicleCondition: true }
       });
       for (const row of rows) {
-        if (driverMatchesOrderVehicle(order.vehicleRequirement, row.vehicleKind)) {
+        if (driverMatchesOrderAudience(order, row)) {
           driverIds.add(row.id);
         }
       }
@@ -437,9 +444,7 @@ export async function forceDriverOffline(
   const sockets = await io.in(`driver:${driverDbId}`).fetchSockets();
   for (const s of sockets) {
     void s.leave(ROOM_DRIVERS_ONLINE);
-    void s.leave(ROOM_ORDER_VEHICLE_PUBLIC);
-    void s.leave(ROOM_ORDER_VEHICLE_PRIVATE);
-    void s.leave(ROOM_ORDER_VEHICLE_VIP);
+    leaveOrderTargetRooms(s);
     if (opts?.notifyDriver !== false) {
       s.emit(socketEvents.DRIVER_FORCE_OFFLINE, {
         driverId: driverDbId,
@@ -687,6 +692,7 @@ export const initSocket = (io: Server) => {
       if (typeof driverId !== "string" || !driverId) return;
       if (await rejectOutdatedSocket(socket, "driver")) return;
       let vehicleKind: VehicleKind | null = null;
+      let vehicleCondition: VehicleCondition | null = null;
       let isBusy = false;
       let isActive = false;
       try {
@@ -694,6 +700,7 @@ export const initSocket = (io: Server) => {
           where: { id: driverId },
           select: {
             vehicleKind: true,
+            vehicleCondition: true,
             isBusy: true,
             user: { select: { isActive: true } }
           }
@@ -715,6 +722,7 @@ export const initSocket = (io: Server) => {
         }
         isActive = true;
         vehicleKind = row.vehicleKind ?? null;
+        vehicleCondition = row.vehicleCondition ?? VehicleCondition.NEW;
         isBusy = row.isBusy ?? false;
       } catch {
         return;
@@ -723,7 +731,7 @@ export const initSocket = (io: Server) => {
       memOnline.set(driverId, true);
       void socket.join(ROOM_DRIVERS_ONLINE);
       setDriverBusyState(driverId, isBusy);
-      syncOrderVehicleRooms(socket, vehicleKind);
+      syncOrderVehicleRooms(socket, vehicleKind, vehicleCondition);
       await socketWrite(() => redis.hset("drivers:online", driverId, "1"));
       try {
         await prisma.driver.update({ where: { id: driverId }, data: { isOnline: true } });
@@ -774,9 +782,7 @@ export const initSocket = (io: Server) => {
         memLastLocationAcceptedAt.delete(driverId);
       }
       void socket.leave(ROOM_DRIVERS_ONLINE);
-      void socket.leave(ROOM_ORDER_VEHICLE_PUBLIC);
-      void socket.leave(ROOM_ORDER_VEHICLE_PRIVATE);
-      void socket.leave(ROOM_ORDER_VEHICLE_VIP);
+      leaveOrderTargetRooms(socket);
       await socketWrite(() => redis.hdel("drivers:online", driverId));
       try {
         if (typeof driverId === "string" && driverId) {

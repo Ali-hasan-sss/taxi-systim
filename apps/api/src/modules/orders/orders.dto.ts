@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { OrderBroadcastTarget, OrderVehicleRequirement } from "@prisma/client";
+import { OrderBroadcastTarget, OrderVehicleRequirement, VehicleCondition } from "@prisma/client";
 import { isValidPhoneDigits, normalizePhoneDigits } from "../../shared/phone";
 
 /** رقم زبون: أرقام فقط (يُسمح بـ + والمسافات والشرطات)، بدون أحرف. */
@@ -31,9 +31,12 @@ export const createOrderDto = z
     customerPhone: customerPhoneField.optional(),
     pickupAddress: z.string().min(2),
     dropoffAddress: z.string().min(2),
-    amount: z.number().positive(),
+    amount: z.number().positive().optional(),
+    /** تسعير آلي بنفس قاعدة بوت تيليغرام */
+    distanceFare: z.boolean().optional(),
     notes: z.string().max(2000).optional(),
     vehicleRequirement: z.nativeEnum(OrderVehicleRequirement).default(OrderVehicleRequirement.ANY),
+    vehicleCondition: z.nativeEnum(VehicleCondition).default(VehicleCondition.NEW),
     broadcastTarget: z.nativeEnum(OrderBroadcastTarget).default(OrderBroadcastTarget.ALL),
     pickupLat: z.number().finite().optional(),
     pickupLng: z.number().finite().optional(),
@@ -51,6 +54,12 @@ export const createOrderDto = z
           message: "pickupLat و pickupLng مطلوبان لإرسال الطلب لأقرب 3 سائقين"
         });
       }
+    }
+    if (!data.distanceFare && !(data.amount != null && data.amount > 0)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "أدخل تكلفة الطلب أو اختر التسعير الآلي"
+      });
     }
     const hasName = data.customerName && data.customerName.length >= 2;
     const hasPhone = data.customerPhone && data.customerPhone.length >= 3;
@@ -101,7 +110,17 @@ export const driverTripPointDto = z
     lat: z.number().finite().gte(-90).lte(90).optional(),
     lng: z.number().finite().gte(-180).lte(180).optional(),
     accuracy: z.number().finite().positive().optional(),
-    pathMeters: z.number().finite().nonnegative().max(200_000).optional()
+    pathMeters: z.number().finite().nonnegative().max(200_000).optional(),
+    pathPoints: z
+      .array(
+        z.object({
+          lat: z.number().finite().gte(-90).lte(90),
+          lng: z.number().finite().gte(-180).lte(180),
+          at: z.number().finite().optional()
+        })
+      )
+      .max(4_000)
+      .optional()
   })
   .refine((data) => (data.lat == null) === (data.lng == null), {
     message: "أرسل خط العرض وخط الطول معًا"

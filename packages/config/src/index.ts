@@ -24,6 +24,8 @@ export const socketEvents = {
   DRIVER_FINANCE_UPDATED: "DRIVER_FINANCE_UPDATED",
   /** إشعار داخل التطبيق للسائق */
   DRIVER_NOTIFICATION: "DRIVER_NOTIFICATION",
+  /** سائق يشغّل تطبيق التقاط طلبات */
+  DRIVER_CAPTURE_ALERT: "DRIVER_CAPTURE_ALERT",
   /** رسالة محادثة جديدة في غرفة */
   CHAT_MESSAGE: "CHAT_MESSAGE",
   /** الطرف الآخر يكتب */

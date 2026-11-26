@@ -1,13 +1,17 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   api,
   type AdminOrderRoomRow,
+  type AdminOrderRoute,
   type AdminOrderStatus,
   type AdminOrderStatusFilter
 } from "../../../lib/api";
+
+const TripRouteMap = dynamic(() => import("../../../components/trip-route-map"), { ssr: false });
 import { useDebouncedSearch } from "../../../lib/use-debounced-value";
 
 const PAGE_SIZE = 20;
@@ -95,6 +99,10 @@ export default function AdminOrdersPage() {
 
   const [deleteOrder, setDeleteOrder] = useState<AdminOrderRoomRow | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [routeOrder, setRouteOrder] = useState<AdminOrderRoomRow | null>(null);
+  const [route, setRoute] = useState<AdminOrderRoute | null>(null);
+  const [routeLoading, setRouteLoading] = useState(false);
+  const [routeError, setRouteError] = useState<string | null>(null);
 
   const token = useMemo(() => {
     const raw = typeof window !== "undefined" ? localStorage.getItem("taxi_admin_session") : null;
@@ -157,6 +165,34 @@ export default function AdminOrdersPage() {
   useEffect(() => {
     void loadOrders();
   }, [loadOrders]);
+
+  const openRouteModal = async (order: AdminOrderRoomRow) => {
+    if (!token) return;
+    setRouteOrder(order);
+    setRoute(null);
+    setRouteError(null);
+    setRouteLoading(true);
+    try {
+      const result = await api.getAdminOrderRoute(token, order.id);
+      setRoute(result);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "تعذر تحميل مسار الرحلة";
+      if (message === "SESSION_EXPIRED") {
+        api.clearSession();
+        router.replace("/login");
+        return;
+      }
+      setRouteError(message);
+    } finally {
+      setRouteLoading(false);
+    }
+  };
+
+  const closeRouteModal = () => {
+    setRouteOrder(null);
+    setRoute(null);
+    setRouteError(null);
+  };
 
   const openEditModal = (order: AdminOrderRoomRow) => {
     setEditOrder(order);
@@ -342,6 +378,9 @@ export default function AdminOrdersPage() {
                         {order.status === "CANCELLED" ? order.cancelReason?.trim() || "—" : "—"}
                       </td>
                       <td className="cell-actions">
+                        <button type="button" className="btn btn-sm" onClick={() => void openRouteModal(order)}>
+                          عرض المسار
+                        </button>
                         <button
                           type="button"
                           className="btn btn-sm"
@@ -404,6 +443,44 @@ export default function AdminOrdersPage() {
           </>
         )}
       </section>
+
+      {routeOrder ? (
+        <div className="modal-backdrop" onClick={closeRouteModal} role="presentation">
+          <div
+            className="card modal-panel trip-route-modal"
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="trip-route-title"
+          >
+            <div className="modal-panel__header">
+              <h3 id="trip-route-title">مسار الرحلة</h3>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={closeRouteModal}>
+                إغلاق
+              </button>
+            </div>
+            <p className="trip-route-modal__summary">
+              {routeOrder.pickupAddress} ← {routeOrder.dropoffAddress}
+              {route?.driverName ? ` · السائق: ${route.driverName}` : ""}
+              {route?.tripDistanceMeters != null
+                ? ` · المسافة: ${(route.tripDistanceMeters / 1000).toFixed(2)} كم`
+                : ""}
+            </p>
+            {routeLoading ? (
+              <p className="loading-row">
+                <span className="spinner" aria-hidden />
+                جاري تحميل المسار...
+              </p>
+            ) : routeError ? (
+              <p className="form-error">{routeError}</p>
+            ) : route && route.points.length > 0 ? (
+              <TripRouteMap points={route.points} />
+            ) : (
+              <p className="trip-route-empty">لا يوجد مسار مسجّل لهذه الرحلة. يُرسم المسار من حركة السائق بعد استلام الزبون.</p>
+            )}
+          </div>
+        </div>
+      ) : null}
 
       {editOrder ? (
         <div className="modal-backdrop" onClick={closeEditModal} role="presentation">

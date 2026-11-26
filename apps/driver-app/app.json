@@ -2,13 +2,13 @@
   "expo": {
     "name": "كابتن برو",
     "slug": "taxi-driver",
-    "version": "1.0.21",
+    "version": "1.0.22",
     "orientation": "portrait",
     "scheme": "taxi-driver",
     "userInterfaceStyle": "light",
-    "icon": "./assets/images/logo-icon.png",
+    "icon": "./assets/images/icon.png",
     "splash": {
-      "image": "./assets/images/logo-removebg-preview.png",
+      "image": "./assets/images/icon.png",
       "resizeMode": "contain",
       "backgroundColor": "#fffbeb"
     },
@@ -32,7 +32,7 @@
         "expo-splash-screen",
         {
           "backgroundColor": "#fffbeb",
-          "image": "./assets/images/logo-removebg-preview.png",
+          "image": "./assets/images/icon.png",
           "resizeMode": "contain",
           "dark": {
             "backgroundColor": "#fffbeb"
@@ -81,7 +81,7 @@
     "android": {
       "package": "com.taxioffice.driver",
       "googleServicesFile": "./google-services.json",
-      "versionCode": 21,
+      "versionCode": 22,
       "usesCleartextTraffic": true,
       "supportsRTL": true,
       "softwareKeyboardLayoutMode": "resize",
@@ -90,8 +90,8 @@
         "barStyle": "dark-content"
       },
       "adaptiveIcon": {
-        "foregroundImage": "./assets/images/logo-icon.png",
-        "backgroundColor": "#fffbeb"
+        "foregroundImage": "./assets/images/icon-foreground.png",
+        "backgroundColor": "#ffffff"
       },
       "permissions": [
         "android.permission.ACCESS_COARSE_LOCATION",

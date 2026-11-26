@@ -1,6 +1,16 @@
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000/api";
 const SESSION_KEY = "taxi_admin_session";
 
+export type AdminCaptureAlert = {
+  id: string;
+  driverId: string;
+  driverName: string;
+  driverPhone: string | null;
+  kind: string;
+  detail: string;
+  createdAt: string;
+};
+
 export interface AdminLoginResponse {
   accessToken: string;
   refreshToken: string;
@@ -13,11 +23,13 @@ export interface AdminLoginResponse {
 }
 
 export type VehicleKind = "PUBLIC" | "PRIVATE" | "VIP";
+export type VehicleCondition = "NEW" | "OLD";
 
 export interface EmployeeDriverProfile {
   id?: string;
   vehicleBrand: string | null;
   vehicleKind: VehicleKind | null;
+  vehicleCondition?: VehicleCondition | null;
   vehicleColor: string | null;
   vehicleNumber: string | null;
   /** null يعني استخدام الحد العام من إعدادات المنصة */
@@ -117,6 +129,7 @@ export interface CommissionSetting {
   telegramPer100mFare?: string | number;
   telegramBotEnabled?: boolean;
   orderDraftPulseEnabled?: boolean;
+  driverCancelFine?: string | number;
   paymentMode?: CommissionPaymentMode;
   updatedAt?: string;
 }
@@ -282,6 +295,24 @@ export interface FinanceReportResponse {
   nextCursor: string | null;
   summary: FinanceReportSummary;
 }
+
+export type PrepaidTopupRow = {
+  id: string;
+  amount: string;
+  notes: string;
+  createdAt: string;
+  createdByName: string | null;
+  driverName: string;
+  driverPhone: string | null;
+};
+
+export type PrepaidTopupLedger = {
+  from: string | null;
+  to: string | null;
+  count: number;
+  totalAmount: string;
+  rows: PrepaidTopupRow[];
+};
 
 export interface FinanceExportFile {
   blob: Blob;
@@ -464,6 +495,7 @@ export interface AdminOrderRoomRow {
   status: string;
   broadcastTarget: string;
   vehicleRequirement?: string;
+  vehicleCondition?: VehicleCondition;
   source?: string;
   driversNotifiedAt?: string | null;
   notes?: string | null;
@@ -523,6 +555,22 @@ export interface AdminOrdersTableStats {
   byStatus: Record<AdminOrderStatus, number>;
 }
 
+export interface AdminOrderRoutePoint {
+  lat: number;
+  lng: number;
+  recordedAt: string;
+}
+
+export interface AdminOrderRoute {
+  orderId: string;
+  pickupAddress: string;
+  dropoffAddress: string;
+  status: string;
+  driverName: string | null;
+  tripDistanceMeters: number | null;
+  points: AdminOrderRoutePoint[];
+}
+
 export interface AdminOrdersTableResponse {
   orders: AdminOrderRoomRow[];
   total: number;
@@ -554,6 +602,7 @@ export interface AdminLiveDriver {
   status: DriverLiveStatus;
   vehicleBrand: string | null;
   vehicleKind: VehicleKind | null;
+  vehicleCondition?: VehicleCondition | null;
   vehicleColor: string | null;
   vehicleNumber: string | null;
 }
@@ -685,6 +734,17 @@ export const api = {
     return res.json() as Promise<AdminLoginResponse>;
   },
 
+  async captureAlerts(accessToken: string): Promise<{ alerts: AdminCaptureAlert[] }> {
+    const res = await authorizedFetch("/admin/capture-alerts", { method: "GET" }, accessToken);
+    if (!res.ok) throw new Error(await parseErrorMessage(res, "تعذر تحميل تنبيهات الالتقاط"));
+    return res.json() as Promise<{ alerts: AdminCaptureAlert[] }>;
+  },
+
+  async markCaptureAlertSeen(accessToken: string, id: string): Promise<void> {
+    const res = await authorizedFetch(`/admin/capture-alerts/${encodeURIComponent(id)}/seen`, { method: "PATCH" }, accessToken);
+    if (!res.ok) throw new Error(await parseErrorMessage(res, "تعذر تحديث التنبيه"));
+  },
+
   async me(accessToken: string) {
     const res = await authorizedFetch("/auth/admin/me", { method: "GET" }, accessToken);
     if (!res.ok) throw new Error(await parseErrorMessage(res, "Unauthorized"));
@@ -789,6 +849,16 @@ export const api = {
     );
     if (!res.ok) throw new Error(await parseErrorMessage(res, "تعذر تعديل الأجرة"));
     return res.json() as Promise<AdminOrderRoomRow>;
+  },
+
+  async getAdminOrderRoute(accessToken: string, orderId: string) {
+    const res = await authorizedFetch(
+      `/admin/orders/${encodeURIComponent(orderId)}/route`,
+      { method: "GET", cache: "no-store" },
+      accessToken
+    );
+    if (!res.ok) throw new Error(await parseErrorMessage(res, "تعذر تحميل مسار الرحلة"));
+    return res.json() as Promise<AdminOrderRoute>;
   },
 
   async deleteAdminOrder(accessToken: string, orderId: string) {
@@ -962,6 +1032,7 @@ export const api = {
       driverProfile?: {
         vehicleBrand?: string | null;
         vehicleKind?: VehicleKind | null;
+        vehicleCondition?: VehicleCondition | null;
         vehicleColor?: string | null;
         plateNumber?: string | null;
       };
@@ -1019,6 +1090,7 @@ export const api = {
       driverProfile?: {
         vehicleBrand?: string | null;
         vehicleKind?: VehicleKind | null;
+        vehicleCondition?: VehicleCondition | null;
         vehicleColor?: string | null;
         plateNumber?: string | null;
         commissionDebtLimit?: number | null;
@@ -1106,6 +1178,16 @@ export const api = {
       accessToken
     );
     if (!res.ok) throw new Error(await parseErrorMessage(res, "فشل تحديث إعدادات البوت"));
+    return res.json() as Promise<CommissionSetting>;
+  },
+
+  async updateDriverCancelFine(accessToken: string, amount: number) {
+    const res = await authorizedFetch(
+      "/settings/driver-cancel-fine",
+      { method: "PATCH", body: JSON.stringify({ amount }) },
+      accessToken
+    );
+    if (!res.ok) throw new Error(await parseErrorMessage(res, "فشل تحديث غرامة الإلغاء"));
     return res.json() as Promise<CommissionSetting>;
   },
 
@@ -1477,6 +1559,41 @@ export const api = {
     }>;
   },
 
+  async listPrepaidTopups(
+    accessToken: string,
+    opts?: { driverId?: string; from?: string; to?: string }
+  ) {
+    const params = new URLSearchParams();
+    if (opts?.driverId) params.set("driverId", opts.driverId);
+    if (opts?.from) params.set("from", opts.from);
+    if (opts?.to) params.set("to", opts.to);
+    const qs = params.toString();
+    const res = await authorizedFetch(`/accounting/prepaid-topups${qs ? `?${qs}` : ""}`, { method: "GET" }, accessToken);
+    if (!res.ok) throw new Error(await parseErrorMessage(res, "تعذر تحميل سجل الشحن"));
+    return res.json() as Promise<PrepaidTopupLedger>;
+  },
+
+  async downloadPrepaidTopupsExport(
+    accessToken: string,
+    opts?: { driverId?: string; from?: string; to?: string }
+  ): Promise<FinanceExportFile> {
+    const params = new URLSearchParams();
+    if (opts?.driverId) params.set("driverId", opts.driverId);
+    if (opts?.from) params.set("from", opts.from);
+    if (opts?.to) params.set("to", opts.to);
+    const qs = params.toString();
+    const res = await authorizedFetch(
+      `/accounting/prepaid-topups/export.xlsx${qs ? `?${qs}` : ""}`,
+      { method: "GET" },
+      accessToken
+    );
+    if (!res.ok) throw new Error(await parseErrorMessage(res, "تعذر تصدير سجل الشحن"));
+    return {
+      blob: await res.blob(),
+      filename: parseDownloadFilename(res, "prepaid-topups.xlsx")
+    };
+  },
+
   async prepaidTopup(
     accessToken: string,
     payload: { driverId: string; amount: number; notes?: string }
@@ -1494,6 +1611,7 @@ export const api = {
       message: string;
       driverId: string;
       amount: string;
+      debtPaid?: string;
       remainingDebt: string;
       prepaidCredit: string;
     }>;
