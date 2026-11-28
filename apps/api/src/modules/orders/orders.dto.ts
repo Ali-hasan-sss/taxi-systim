@@ -36,7 +36,7 @@ export const createOrderDto = z
     distanceFare: z.boolean().optional(),
     notes: z.string().max(2000).optional(),
     vehicleRequirement: z.nativeEnum(OrderVehicleRequirement).default(OrderVehicleRequirement.ANY),
-    vehicleCondition: z.nativeEnum(VehicleCondition).default(VehicleCondition.NEW),
+    vehicleCondition: z.nativeEnum(VehicleCondition).default(VehicleCondition.ANY),
     broadcastTarget: z.nativeEnum(OrderBroadcastTarget).default(OrderBroadcastTarget.ALL),
     pickupLat: z.number().finite().optional(),
     pickupLng: z.number().finite().optional(),

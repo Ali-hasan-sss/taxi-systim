@@ -9,7 +9,9 @@ import { View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { ChatSocketProvider } from "../src/chat-socket-context";
+import { BlockSplitScreenOverlay } from "../src/components/BlockSplitScreenOverlay";
 import { ChatIncomingToastHost } from "../src/components/ChatIncomingToastHost";
+import { DriverExitGuard } from "../src/components/DriverExitGuard";
 import { DriverPushBootstrap } from "../src/lib/expo-push";
 import { FeedbackHost } from "../src/lib/feedback";
 
@@ -39,6 +41,8 @@ function RootLayoutInner() {
       </ChatSocketProvider>
       <ChatIncomingToastHost />
       <FeedbackHost />
+      <DriverExitGuard />
+      <BlockSplitScreenOverlay />
     </View>
   );
 }

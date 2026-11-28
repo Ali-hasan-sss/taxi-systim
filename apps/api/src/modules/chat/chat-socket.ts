@@ -17,6 +17,18 @@ export function emitChatReceipt(
   io.to(`user:${senderUserId}`).emit(socketEvents.CHAT_RECEIPT, { messageId, status });
 }
 
+/** بعد أرشفة غرفة طلب — يمسح شارة غير المقروء عند المنسق */
+export function emitChatRoomArchived(
+  io: Server,
+  payload: { roomId: string; orderId: string; coordinatorUserId?: string | null }
+) {
+  const body = { roomId: payload.roomId, orderId: payload.orderId };
+  io.to(`chat:${payload.roomId}`).emit(socketEvents.CHAT_ROOM_ARCHIVED, body);
+  if (payload.coordinatorUserId) {
+    io.to(`user:${payload.coordinatorUserId}`).emit(socketEvents.CHAT_ROOM_ARCHIVED, body);
+  }
+}
+
 async function chatMessageRecipientUserIds(
   room: {
     type: ChatRoomType;

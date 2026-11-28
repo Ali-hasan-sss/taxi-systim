@@ -1,7 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
 const STORAGE_KEY = "telegram-trip-odometer";
-const MIN_STEP_METERS = 12;
+const MIN_STEP_METERS = 8;
 const MAX_SPEED_MPS = 45;
 const MAX_TRIP_METERS = 200_000;
 const MAX_PATH_POINTS = 4_000;

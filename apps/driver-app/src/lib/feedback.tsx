@@ -7,6 +7,8 @@ import {
   View,
   useWindowDimensions
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useDriverStore } from "../store";
 import { rtlText } from "./rtl-text";
 
 export type FeedbackTone = "success" | "error" | "warning" | "info";
@@ -27,9 +29,19 @@ type DialogState =
       tone: FeedbackTone;
       title: string;
       body: string;
+    }
+  | {
+      variant: "tripFare";
+      title: string;
+      distanceKm: string | null;
+      fareText: string;
     };
 
+type ToastState = { tone: FeedbackTone; title: string; body: string };
+
 let setDialogGlobal: ((d: DialogState | null) => void) | null = null;
+let setToastGlobal: ((t: ToastState | null) => void) | null = null;
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
 function openDialog(next: DialogState) {
   setDialogGlobal?.(next);
@@ -39,12 +51,26 @@ function closeDialog() {
   setDialogGlobal?.(null);
 }
 
+function showToast(next: ToastState, durationMs = 2000) {
+  if (toastTimer) {
+    clearTimeout(toastTimer);
+    toastTimer = null;
+  }
+  setToastGlobal?.(next);
+  toastTimer = setTimeout(() => {
+    setToastGlobal?.(null);
+    toastTimer = null;
+  }, durationMs);
+}
+
 /**
  * نوافذ موحّدة (تأكيد / تنبيه مع «موافق») — يجب تضمين `<FeedbackHost />` في الجذر.
  */
 export function FeedbackHost() {
   const [dialog, setDialog] = useState<DialogState | null>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
   const { width } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
   const { theme } = useTheme();
   const cardMaxWidth = Math.min(400, width - 48);
   const styles = useThemedStyles((t) => ({
@@ -54,6 +80,44 @@ export function FeedbackHost() {
       justifyContent: "center" as const,
       alignItems: "center" as const,
       paddingHorizontal: 24
+    },
+    toastOverlay: {
+      flex: 1,
+      justifyContent: "flex-start" as const,
+      alignItems: "center" as const,
+      paddingHorizontal: 12,
+      backgroundColor: "transparent"
+    },
+    toastBanner: {
+      width: "100%",
+      maxWidth: 520,
+      backgroundColor: t.colors.modalBg,
+      borderRadius: 12,
+      paddingVertical: 10,
+      paddingHorizontal: 14,
+      borderWidth: 1,
+      borderColor: t.colors.modalBorder,
+      borderTopWidth: 3,
+      direction: "rtl" as const,
+      shadowColor: t.colors.shadow,
+      shadowOffset: { width: 0, height: 4 },
+      shadowOpacity: 0.18,
+      shadowRadius: 8,
+      elevation: 6
+    },
+    toastTitle: {
+      fontSize: 13,
+      fontWeight: "800" as const,
+      color: t.colors.text,
+      ...rtlText,
+      lineHeight: 18
+    },
+    toastBody: {
+      marginTop: 2,
+      fontSize: 12,
+      lineHeight: 17,
+      color: t.colors.textSecondary,
+      ...rtlText
     },
     card: {
       width: "100%",
@@ -144,6 +208,45 @@ export function FeedbackHost() {
       fontSize: 16,
       ...rtlText
     },
+    tripFareIntro: {
+      fontSize: 15,
+      lineHeight: 24,
+      color: t.colors.textSecondary,
+      ...rtlText,
+      marginBottom: 16
+    },
+    tripFareStats: {
+      flexDirection: "row" as const,
+      gap: 10,
+      marginBottom: 22
+    },
+    tripFareStat: {
+      flex: 1,
+      backgroundColor: t.colors.buttonSecondaryBg,
+      borderRadius: 14,
+      borderWidth: 1,
+      borderColor: t.colors.borderStrong,
+      paddingVertical: 14,
+      paddingHorizontal: 10,
+      alignItems: "center" as const
+    },
+    tripFareStatLabel: {
+      fontSize: 13,
+      fontWeight: "700" as const,
+      color: t.colors.textSecondary,
+      ...rtlText,
+      marginBottom: 8
+    },
+    tripFareStatValue: {
+      fontSize: 22,
+      fontWeight: "900" as const,
+      color: t.colors.text,
+      ...rtlText,
+      textAlign: "center" as const
+    },
+    tripFareStatValueAccent: {
+      color: t.colors.success
+    },
     pressed: {
       opacity: 0.88
     }
@@ -151,8 +254,14 @@ export function FeedbackHost() {
 
   useEffect(() => {
     setDialogGlobal = setDialog;
+    setToastGlobal = setToast;
     return () => {
       setDialogGlobal = null;
+      setToastGlobal = null;
+      if (toastTimer) {
+        clearTimeout(toastTimer);
+        toastTimer = null;
+      }
     };
   }, []);
 
@@ -171,8 +280,6 @@ export function FeedbackHost() {
     closeDialog();
   }, []);
 
-  if (!dialog) return null;
-
   const toneAccent: Record<FeedbackTone, string> = {
     success: theme.colors.success,
     error: theme.colors.danger,
@@ -180,69 +287,114 @@ export function FeedbackHost() {
     info: theme.colors.info
   };
 
+  const toastNode = toast ? (
+    <Modal visible transparent animationType="fade" statusBarTranslucent>
+      <View
+        style={[styles.toastOverlay, { paddingTop: Math.max(insets.top, 8) + 8 }]}
+        pointerEvents="box-none"
+      >
+        <View style={[styles.toastBanner, { borderTopColor: toneAccent[toast.tone] }]}>
+          <Text style={styles.toastTitle}>{toast.title}</Text>
+          {toast.body ? (
+            <Text style={styles.toastBody} numberOfLines={3}>
+              {toast.body}
+            </Text>
+          ) : null}
+        </View>
+      </View>
+    </Modal>
+  ) : null;
+
+  if (!dialog) return toastNode;
+
   const accent =
     dialog.variant === "alert"
       ? toneAccent[dialog.tone]
-      : dialog.tone
-        ? toneAccent[dialog.tone]
-        : dialog.destructive
-          ? theme.colors.danger
-          : theme.colors.primary;
+      : dialog.variant === "tripFare"
+        ? toneAccent.success
+        : dialog.tone
+          ? toneAccent[dialog.tone]
+          : dialog.destructive
+            ? theme.colors.danger
+            : theme.colors.primary;
 
   return (
-    <Modal
-      visible
-      transparent
-      animationType="fade"
-      statusBarTranslucent
-      onRequestClose={closeDialog}
-    >
-      <Pressable
-        style={styles.backdrop}
-        onPress={onBackdropPress}
-        accessibilityLabel="إغلاق"
+    <>
+      {toastNode}
+      <Modal
+        visible
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={closeDialog}
       >
         <Pressable
-          style={[styles.card, { maxWidth: cardMaxWidth, borderLeftColor: accent }]}
-          onPress={(e) => e.stopPropagation()}
+          style={styles.backdrop}
+          onPress={onBackdropPress}
+          accessibilityLabel="إغلاق"
         >
-          <Text style={styles.title}>{dialog.title}</Text>
-          <Text style={styles.body}>{dialog.body}</Text>
+          <Pressable
+            style={[styles.card, { maxWidth: cardMaxWidth, borderLeftColor: accent }]}
+            onPress={(e) => e.stopPropagation()}
+          >
+            <Text style={styles.title}>{dialog.title}</Text>
+            {dialog.variant === "tripFare" ? (
+              <>
+                <Text style={styles.tripFareIntro}>تم احتساب الأجرة تلقائياً حسب المسافة المقطوعة</Text>
+                <View style={styles.tripFareStats}>
+                  <View style={styles.tripFareStat}>
+                    <Text style={styles.tripFareStatLabel}>المسافة</Text>
+                    <Text style={styles.tripFareStatValue}>
+                      {dialog.distanceKm ?? "—"}
+                    </Text>
+                  </View>
+                  <View style={styles.tripFareStat}>
+                    <Text style={styles.tripFareStatLabel}>الأجرة</Text>
+                    <Text style={[styles.tripFareStatValue, styles.tripFareStatValueAccent]}>
+                      {dialog.fareText}
+                    </Text>
+                  </View>
+                </View>
+              </>
+            ) : (
+              <Text style={styles.body}>{dialog.body}</Text>
+            )}
 
-          {dialog.variant === "confirm" ? (
-            <View style={styles.actionsRow}>
+            {dialog.variant === "confirm" ? (
+              <View style={styles.actionsRow}>
+                <Pressable
+                  onPress={closeDialog}
+                  style={({ pressed }) => [styles.btnSecondary, pressed && styles.pressed]}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.btnSecondaryText}>{dialog.cancelLabel}</Text>
+                </Pressable>
+                <Pressable
+                  onPress={handleConfirm}
+                  style={({ pressed }) => [
+                    dialog.destructive ? styles.btnDanger : styles.btnPrimary,
+                    pressed && styles.pressed
+                  ]}
+                  accessibilityRole="button"
+                >
+                  <Text style={dialog.destructive ? styles.btnDangerText : styles.btnPrimaryText}>
+                    {dialog.confirmLabel}
+                  </Text>
+                </Pressable>
+              </View>
+            ) : (
               <Pressable
-                onPress={closeDialog}
-                style={({ pressed }) => [styles.btnSecondary, pressed && styles.pressed]}
+                onPress={handleAlertOk}
+                style={({ pressed }) => [styles.btnPrimaryFull, pressed && styles.pressed]}
                 accessibilityRole="button"
               >
-                <Text style={styles.btnSecondaryText}>{dialog.cancelLabel}</Text>
+                <Text style={styles.btnPrimaryText}>موافق</Text>
               </Pressable>
-              <Pressable
-                onPress={handleConfirm}
-                style={({ pressed }) => [
-                  dialog.destructive ? styles.btnDanger : styles.btnPrimary,
-                  pressed && styles.pressed
-                ]}
-                accessibilityRole="button"
-              >
-                <Text style={dialog.destructive ? styles.btnDangerText : styles.btnPrimaryText}>
-                  {dialog.confirmLabel}
-                </Text>
-              </Pressable>
-            </View>
-          ) : (
-            <Pressable
-              onPress={handleAlertOk}
-              style={({ pressed }) => [styles.btnPrimaryFull, pressed && styles.pressed]}
-              accessibilityRole="button"
-            >
-              <Text style={styles.btnPrimaryText}>موافق</Text>
-            </Pressable>
-          )}
+            )}
+          </Pressable>
         </Pressable>
-      </Pressable>
-    </Modal>
+      </Modal>
+    </>
   );
 }
 
@@ -258,6 +410,21 @@ export const feedback = {
   },
   info(message: string, title: string) {
     openDialog({ variant: "alert", tone: "info", title, body: message });
+  },
+
+  /** إشعار رفيع أعلى الشاشة يختفي تلقائياً */
+  toast(message: string, title = "تم", tone: FeedbackTone = "success") {
+    showToast({ tone, title, body: message }, 2000);
+  },
+
+  /** ملخص بارز للمسافة والأجرة بعد إكمال طلب مسعر آلياً */
+  tripFareSummary(opts: { distanceKm: string | null; fareText: string }) {
+    openDialog({
+      variant: "tripFare",
+      title: "انتهت الرحلة — التسعير الآلي",
+      distanceKm: opts.distanceKm,
+      fareText: opts.fareText
+    });
   },
 
   /** تأكيد إلغاء الطلب من السائق مع الغرامة التي حددها الأدمن */
@@ -286,6 +453,23 @@ export const feedback = {
         "ستختفي المحادثة من قائمتك ومن قوائم السائقين والمنسقين، وستُحفظ في أرشيف المحادثات لدى الأدمن للمراجعة فقط.\n\nلن تتمكن من إرسال رسائل جديدة فيها. هل تريد المتابعة؟",
       cancelLabel: "إلغاء",
       confirmLabel: "أرشفة",
+      destructive: true,
+      tone: "warning",
+      onConfirm
+    });
+  },
+
+  /** خروج من التطبيق مع إنهاء التتبع في الخلفية */
+  confirmExitApp(onConfirm: () => void) {
+    const hasActiveOrder = useDriverStore.getState().hasActiveOrder === true;
+    openDialog({
+      variant: "confirm",
+      title: "الخروج من التطبيق",
+      body: hasActiveOrder
+        ? "لديك طلب نشط حاليًا. بالخروج سيتم إيقاف التتبع في الخلفية ولن يظهر موقعك للمنسق. هل تريد الخروج وإنهاء التتبع؟"
+        : "هل تريد الخروج من التطبيق؟\n\nسيتم إيقاف التتبع في الخلفية ولن يظهر موقعك للمنسق حتى تعيد فتح التطبيق وبدء العمل.",
+      cancelLabel: "البقاء",
+      confirmLabel: "خروج وإنهاء التتبع",
       destructive: true,
       tone: "warning",
       onConfirm

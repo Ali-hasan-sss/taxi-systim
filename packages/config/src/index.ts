@@ -35,7 +35,9 @@ export const socketEvents = {
   /** تحديث حالة تسليم/قراءة رسالة */
   CHAT_RECEIPT: "CHAT_RECEIPT",
   /** اتصال/انقطاع مستخدم الدردشة (chat:register) */
-  CHAT_USER_PRESENCE: "CHAT_USER_PRESENCE"
+  CHAT_USER_PRESENCE: "CHAT_USER_PRESENCE",
+  /** أرشفة غرفة طلب (اكتمال/إلغاء) — لمسح شارة غير المقروء عند المنسق */
+  CHAT_ROOM_ARCHIVED: "CHAT_ROOM_ARCHIVED"
 } as const;
 
 export const chatSocketEvents = {

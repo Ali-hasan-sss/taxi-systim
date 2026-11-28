@@ -57,7 +57,7 @@ export type OrderBroadcastTarget = "ALL" | "NEAREST_THREE";
 
 /** متطلب نوع السيارة للطلب (افتراضي الخادم: ANY = غير مهم) */
 export type OrderVehicleRequirement = "ANY" | "PUBLIC" | "PRIVATE" | "VIP";
-export type VehicleCondition = "NEW" | "OLD";
+export type VehicleCondition = "NEW" | "OLD" | "ANY";
 
 export type DriverVehicleKind = "PUBLIC" | "PRIVATE" | "VIP";
 
@@ -234,6 +234,9 @@ export interface CoordinatorOrderRow {
   /** يُعرَض كـ «غير مهم» إن غاب من استجابات قديمة */
   vehicleRequirement?: OrderVehicleRequirement;
   vehicleCondition?: VehicleCondition;
+  source?: string;
+  distanceFare?: boolean;
+  tripDistanceMeters?: number | null;
   notes?: string | null;
   cancelledAt?: string | null;
   cancelReason?: string | null;
@@ -250,28 +253,51 @@ export interface CoordinatorOrderRow {
   };
 }
 
+export type LiveDriverStatus = "online" | "busy" | "offline";
+
 export interface LiveDriverDto {
   driverId: string;
   lat: number | null;
   lng: number | null;
+  /** وقت آخر موقع مقبول بالميلي ثانية */
+  locationAt?: number | null;
   fullName: string;
   phone: string | null;
   /** مشغول بطلب قيد التنفيذ */
   isBusy: boolean;
+  isOnline?: boolean;
+  status?: LiveDriverStatus;
+  vehicleBrand?: string | null;
+  vehicleKind?: DriverVehicleKind | null;
   vehicleCondition?: VehicleCondition;
+  vehicleColor?: string | null;
+  vehicleNumber?: string | null;
 }
 
 export type LiveDriverStatusFilter = "all" | "available" | "busy";
+
+export interface LiveDriverSummary {
+  totalDrivers: number;
+  activeDrivers: number;
+  driversOnMap: number;
+}
 
 export interface LiveDriversPage {
   drivers: LiveDriverDto[];
   total: number;
   nextOffset: number | null;
+  summary?: LiveDriverSummary;
 }
 
 export async function coordinatorLiveDrivers(
   accessToken: string,
-  opts?: { q?: string; limit?: number; offset?: number; status?: LiveDriverStatusFilter }
+  opts?: {
+    q?: string;
+    limit?: number;
+    offset?: number;
+    status?: LiveDriverStatusFilter;
+    includeInactive?: boolean;
+  }
 ): Promise<LiveDriversPage> {
   const params = new URLSearchParams({ t: String(Date.now()) });
   if (typeof opts?.q === "string" && opts.q.trim()) {
@@ -286,16 +312,27 @@ export async function coordinatorLiveDrivers(
   if (opts?.status && opts.status !== "all") {
     params.set("status", opts.status);
   }
+  if (opts?.includeInactive === true) {
+    params.set("includeInactive", "1");
+  }
   const res = await coordinatorFetchWithRefresh(`/drivers/live?${params.toString()}`, { cache: "no-store" }, accessToken);
   if (!res.ok) {
     const errBody = (await res.json().catch(() => ({}))) as { message?: string };
     throw new Error(errBody.message ?? "فشل تحميل السائقين");
   }
   const data = (await res.json()) as Partial<LiveDriversPage>;
+  const summaryRaw = data.summary;
   return {
     drivers: Array.isArray(data.drivers) ? data.drivers : [],
     total: typeof data.total === "number" ? data.total : 0,
-    nextOffset: typeof data.nextOffset === "number" ? data.nextOffset : null
+    nextOffset: typeof data.nextOffset === "number" ? data.nextOffset : null,
+    summary: summaryRaw
+      ? {
+          totalDrivers: typeof summaryRaw.totalDrivers === "number" ? summaryRaw.totalDrivers : 0,
+          activeDrivers: typeof summaryRaw.activeDrivers === "number" ? summaryRaw.activeDrivers : 0,
+          driversOnMap: typeof summaryRaw.driversOnMap === "number" ? summaryRaw.driversOnMap : 0
+        }
+      : undefined
   };
 }
 
@@ -447,6 +484,34 @@ export async function coordinatorMarkInvoiceSent(
     throw new Error(errBody.message ?? "فشل تسجيل إرسال الفاتورة");
   }
   return res.json() as Promise<CoordinatorOrderRow>;
+}
+
+export type OrderRoutePoint = { lat: number; lng: number; recordedAt: string };
+
+export type OrderRouteResponse = {
+  orderId: string;
+  pickupAddress: string;
+  dropoffAddress: string;
+  status: string;
+  driverName: string | null;
+  tripDistanceMeters: number | null;
+  points: OrderRoutePoint[];
+};
+
+export async function coordinatorGetOrderRoute(
+  accessToken: string,
+  orderId: string
+): Promise<OrderRouteResponse> {
+  const res = await coordinatorFetchWithRefresh(
+    `/orders/${encodeURIComponent(orderId)}/route`,
+    { method: "GET" },
+    accessToken
+  );
+  if (!res.ok) {
+    const errBody = (await res.json().catch(() => ({}))) as { message?: string };
+    throwCoordinatorApiError(res, errBody, "تعذر تحميل مسار الرحلة");
+  }
+  return res.json() as Promise<OrderRouteResponse>;
 }
 
 export type CoordinatorOrdersListScope = "active" | "archive";

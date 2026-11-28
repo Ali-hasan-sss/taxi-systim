@@ -8,7 +8,7 @@ const driverProfileDto = z
   .object({
     vehicleBrand: z.string().max(120).optional().nullable(),
     vehicleKind: z.nativeEnum(VehicleKind).optional().nullable(),
-    vehicleCondition: z.nativeEnum(VehicleCondition).optional().nullable(),
+    vehicleCondition: z.enum([VehicleCondition.NEW, VehicleCondition.OLD]).optional().nullable(),
     vehicleColor: z.string().max(80).optional().nullable(),
     /** رقم لوحة السيارة */
     plateNumber: z.string().max(40).optional().nullable(),
@@ -96,7 +96,7 @@ const bulkDriverRowDto = z
     password: z.string().min(6),
     vehicleBrand: z.string().max(120).optional().nullable(),
     vehicleKind: z.nativeEnum(VehicleKind).optional().nullable(),
-    vehicleCondition: z.nativeEnum(VehicleCondition).optional().nullable(),
+    vehicleCondition: z.enum([VehicleCondition.NEW, VehicleCondition.OLD]).optional().nullable(),
     vehicleColor: z.string().max(80).optional().nullable(),
     plateNumber: z.string().max(40).optional().nullable()
   })

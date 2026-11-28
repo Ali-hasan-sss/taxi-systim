@@ -9,6 +9,7 @@ import { DriverTabBarBackground } from "../../src/components/DriverTabBarBackgro
 import { DriverSocketProvider } from "../../src/driver-socket-context";
 import { getDriverLocationAccessState, isDriverLocationReady } from "../../src/lib/location-access";
 import { getDriverSession } from "../../src/lib/session";
+import { tryAutoResumeDriverWork } from "../../src/lib/start-work";
 import { driverTabBarOuterHeight } from "../../src/lib/tab-bar-inset";
 import { useDriverStore } from "../../src/store";
 
@@ -121,10 +122,15 @@ export default function TabsLayout() {
       if (!session?.accessToken || cancelled) return;
 
       const locationState = await getDriverLocationAccessState();
-      if (cancelled || isDriverLocationReady(locationState)) return;
+      if (cancelled) return;
+      if (!isDriverLocationReady(locationState)) {
+        useDriverStore.getState().setOnline(false);
+        router.replace("/location-access");
+        return;
+      }
 
-      useDriverStore.getState().setOnline(false);
-      router.replace("/location-access");
+      // بعد الخروج/استعادة العملية: استئناف العمل تلقائيًا إن لم يوقفه السائق يدويًا
+      await tryAutoResumeDriverWork();
     };
 
     void verifyLocationAccess();

@@ -424,7 +424,7 @@ export async function driverCancelOrder(
 }
 
 export type DriverOrderVehicleRequirement = "ANY" | "PUBLIC" | "PRIVATE" | "VIP";
-export type DriverVehicleCondition = "NEW" | "OLD";
+export type DriverVehicleCondition = "NEW" | "OLD" | "ANY";
 
 export interface DriverOrderRow {
   id: string;
@@ -586,6 +586,34 @@ export async function driverCompleteOrder(
   return res.json() as Promise<DriverOrderRow>;
 }
 
+export type OrderRoutePoint = { lat: number; lng: number; recordedAt: string };
+
+export type OrderRouteResponse = {
+  orderId: string;
+  pickupAddress: string;
+  dropoffAddress: string;
+  status: string;
+  driverName: string | null;
+  tripDistanceMeters: number | null;
+  points: OrderRoutePoint[];
+};
+
+export async function driverGetOrderRoute(
+  accessToken: string,
+  orderId: string
+): Promise<OrderRouteResponse> {
+  const res = await driverFetchWithRefresh(
+    `/orders/${encodeURIComponent(orderId)}/route`,
+    { method: "GET" },
+    accessToken
+  );
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { message?: string };
+    throw new Error(body.message ?? "تعذر تحميل مسار الرحلة");
+  }
+  return res.json() as Promise<OrderRouteResponse>;
+}
+
 /** حمولة أحداث السوكيت للطلب (مطابقة للخادم) */
 export interface DriverSocketOrderPayload {
   orderId: string;
@@ -618,7 +646,8 @@ export function socketPayloadToDriverOrderRow(p: DriverSocketOrderPayload): Driv
     status: p.status,
     broadcastTarget: p.broadcastTarget,
     vehicleRequirement: p.vehicleRequirement ?? "ANY",
-    vehicleCondition: p.vehicleCondition === "OLD" ? "OLD" : "NEW",
+    vehicleCondition:
+      p.vehicleCondition === "OLD" ? "OLD" : p.vehicleCondition === "ANY" ? "ANY" : "NEW",
     notes: p.notes ?? null,
     createdAt: p.createdAt,
     coordinatorName: p.coordinatorName?.trim() || "—",

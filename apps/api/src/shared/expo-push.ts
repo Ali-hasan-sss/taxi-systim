@@ -189,12 +189,22 @@ async function getCoordinatorOrderContext(orderId: string): Promise<{
   token: string | null;
   customerName: string;
   driverName: string;
+  pickupAddress: string;
+  amount: number;
+  tripDistanceMeters: number | null;
+  distanceFare: boolean;
+  source: string;
 } | null> {
   const row = await prisma.order.findUnique({
     where: { id: orderId },
     select: {
       customerName: true,
+      pickupAddress: true,
       coordinatorId: true,
+      amount: true,
+      tripDistanceMeters: true,
+      distanceFare: true,
+      source: true,
       driver: {
         select: {
           user: {
@@ -211,8 +221,23 @@ async function getCoordinatorOrderContext(orderId: string): Promise<{
   return {
     token,
     customerName: row.customerName,
-    driverName: row.driver?.user.fullName?.trim() || "سائق"
+    driverName: row.driver?.user.fullName?.trim() || "سائق",
+    pickupAddress: row.pickupAddress?.trim() || "—",
+    amount: Number(row.amount),
+    tripDistanceMeters: row.tripDistanceMeters,
+    distanceFare: row.distanceFare,
+    source: row.source
   };
+}
+
+function formatPushMoney(amount: number): string {
+  if (!Number.isFinite(amount)) return "—";
+  return `${new Intl.NumberFormat("ar-SY", { maximumFractionDigits: 0 }).format(amount)} ل.س`;
+}
+
+function formatPushDistanceKm(meters: number | null): string | null {
+  if (meters == null || !Number.isFinite(meters) || meters < 0) return null;
+  return `${(meters / 1000).toFixed(2)} كم`;
 }
 
 /** الطلب في الطريق إلى الزبون — يحتاج إرسال معلومات السائق */
@@ -251,14 +276,40 @@ export async function notifyCoordinatorOrderStuckPush(order: Order): Promise<voi
   }
 }
 
-/** طلب مكتمل — يحتاج إرسال فاتورة للزبون */
+/** طلب مكتمل — يحتاج إرسال فاتورة للزبون؛ وللمسعّر آلياً يُذكر المسافة والأجرة */
 export async function notifyCoordinatorOrderCompletedPush(orderId: string): Promise<void> {
   try {
     const row = await getCoordinatorOrderContext(orderId);
     if (!row?.token) return;
+    const autoPriced = row.distanceFare || row.source === "TELEGRAM";
+    const km = formatPushDistanceKm(row.tripDistanceMeters);
+    const fare = formatPushMoney(row.amount);
+    const customer = shortLabel(row.customerName);
+    const driver = shortLabel(row.driverName, 40);
+
+    if (autoPriced) {
+      const distancePart = km ? `المسافة ${km}` : "المسافة غير متاحة";
+      const from = shortLabel(row.pickupAddress, 48);
+      await sendExpoPush([row.token], {
+        title: "طلب مسعر آلياً — اكتمل",
+        body: `السائق: ${driver} · من: ${from} · ${distancePart} · الأجرة ${fare}`,
+        data: {
+          type: "ORDER_COMPLETED" satisfies OrderPushType,
+          orderId,
+          distanceFare: true,
+          tripDistanceMeters: row.tripDistanceMeters,
+          amount: row.amount,
+          driverName: row.driverName,
+          pickupAddress: row.pickupAddress,
+          customerName: row.customerName
+        }
+      });
+      return;
+    }
+
     await sendExpoPush([row.token], {
       title: "أرسل الفاتورة للزبون",
-      body: `${shortLabel(row.customerName)} — اكتمل الطلب`,
+      body: `${customer} — اكتمل الطلب`,
       data: { type: "ORDER_NEEDS_INVOICE" satisfies OrderPushType, orderId }
     });
   } catch (e) {

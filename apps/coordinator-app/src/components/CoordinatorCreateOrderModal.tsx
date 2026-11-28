@@ -46,7 +46,7 @@ function resetOrderForm(setters: {
   setters.setAmountText("");
   setters.setOrderNotes("");
   setters.setVehicleRequirement("ANY");
-  setters.setVehicleCondition("NEW");
+  setters.setVehicleCondition("ANY");
   setters.setPricingMode("manual");
 }
 
@@ -200,7 +200,7 @@ export function CoordinatorCreateOrderModal({
   const [pricingMode, setPricingMode] = useState<"auto" | "manual">("manual");
   const [orderNotes, setOrderNotes] = useState("");
   const [vehicleRequirement, setVehicleRequirement] = useState<OrderVehicleRequirement>("ANY");
-  const [vehicleCondition, setVehicleCondition] = useState<VehicleCondition>("NEW");
+  const [vehicleCondition, setVehicleCondition] = useState<VehicleCondition>("ANY");
   const [submitting, setSubmitting] = useState(false);
 
   const orderFromRef = useRef<TextInputRef>(null);
@@ -311,8 +311,8 @@ export function CoordinatorCreateOrderModal({
         vehicleCondition,
         notes: orderNotes.trim() || undefined
       });
-      feedback.success(
-        `تم بث الطلب إلى السائقين.\nالمعرّف: ${created.id.slice(0, 8)}...`,
+      feedback.toast(
+        `تم بث الطلب إلى السائقين · ${created.id.slice(0, 8)}…`,
         "تم إنشاء الطلب"
       );
       onClose();
@@ -367,12 +367,18 @@ export function CoordinatorCreateOrderModal({
               </Pressable>
             </View>
             <Text style={styles.modalSubtitle}>
-              يُبث الطلب للسائقين المطابقين لحالة السيارة ونوعها.
+              يُبث الطلب للسائقين المطابقين. «غير مهم» يرسل الطلب لكل السائقين.
             </Text>
             <View style={styles.scrollGap} />
 
             <Text style={styles.label}>حالة السيارة</Text>
             <View style={styles.row}>
+              <Pressable
+                onPress={() => setVehicleCondition("ANY")}
+                style={[styles.chip, styles.fareChoice, vehicleCondition === "ANY" && styles.chipOn]}
+              >
+                <Text style={[styles.chipText, vehicleCondition === "ANY" && styles.chipTextOn]}>غير مهم</Text>
+              </Pressable>
               <Pressable
                 onPress={() => setVehicleCondition("NEW")}
                 style={[styles.chip, styles.fareChoice, vehicleCondition === "NEW" && styles.chipOn]}

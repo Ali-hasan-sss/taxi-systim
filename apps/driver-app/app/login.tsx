@@ -19,6 +19,7 @@ import { feedback } from "../src/lib/feedback";
 import { getDriverLocationAccessState, isDriverLocationReady } from "../src/lib/location-access";
 import { rtlText } from "../src/lib/rtl-text";
 import { saveDriverSession } from "../src/lib/session";
+import { tryStartDriverWork } from "../src/lib/start-work";
 import { useDriverStore } from "../src/store";
 
 export default function LoginScreen() {
@@ -26,6 +27,7 @@ export default function LoginScreen() {
   const router = useRouter();
   const { theme } = useTheme();
   const setOnline = useDriverStore((s) => s.setOnline);
+  const setWorkPausedByUser = useDriverStore((s) => s.setWorkPausedByUser);
   const [phone, setPhone] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -191,9 +193,10 @@ export default function LoginScreen() {
           }
         })
         .catch(() => undefined);
+      setWorkPausedByUser(false);
       const locationState = await getDriverLocationAccessState();
       if (isDriverLocationReady(locationState)) {
-        setOnline(true);
+        await tryStartDriverWork({ silent: true });
         router.replace("/(tabs)");
       } else {
         setOnline(false);

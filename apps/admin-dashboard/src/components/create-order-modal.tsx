@@ -1,13 +1,19 @@
 "use client";
 
 import { FormEvent, useEffect, useState } from "react";
-import { api, type OrderVehicleRequirement } from "../lib/api";
+import { api, type OrderVehicleCondition, type OrderVehicleRequirement } from "../lib/api";
 
 const VEHICLE_REQUIREMENT_OPTIONS: { value: OrderVehicleRequirement; label: string }[] = [
   { value: "ANY", label: "أي نوع" },
   { value: "PUBLIC", label: "عامة" },
   { value: "PRIVATE", label: "خاصة" },
   { value: "VIP", label: "VIP" }
+];
+
+const VEHICLE_CONDITION_OPTIONS: { value: OrderVehicleCondition; label: string }[] = [
+  { value: "ANY", label: "غير مهم" },
+  { value: "NEW", label: "جديدة" },
+  { value: "OLD", label: "قديمة" }
 ];
 
 const EMPTY_FORM = {
@@ -17,7 +23,8 @@ const EMPTY_FORM = {
   dropoffAddress: "",
   amount: "",
   notes: "",
-  vehicleRequirement: "ANY" as OrderVehicleRequirement
+  vehicleRequirement: "ANY" as OrderVehicleRequirement,
+  vehicleCondition: "ANY" as OrderVehicleCondition
 };
 
 export function CreateOrderModal({
@@ -73,7 +80,8 @@ export function CreateOrderModal({
         amount,
         notes: form.notes.trim() || undefined,
         broadcastTarget: "ALL",
-        vehicleRequirement: form.vehicleRequirement
+        vehicleRequirement: form.vehicleRequirement,
+        vehicleCondition: form.vehicleCondition
       });
       onClose();
       await onCreated?.();
@@ -138,6 +146,27 @@ export function CreateOrderModal({
               value={form.amount}
               onChange={(e) => setForm((current) => ({ ...current, amount: e.target.value }))}
             />
+            <div className="select-wrap">
+              <select
+                className="select-styled"
+                value={form.vehicleCondition}
+                onChange={(e) =>
+                  setForm((current) => ({
+                    ...current,
+                    vehicleCondition: e.target.value as OrderVehicleCondition
+                  }))
+                }
+              >
+                {VEHICLE_CONDITION_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    حالة السيارة: {option.label}
+                  </option>
+                ))}
+              </select>
+              <span className="select-wrap__chevron" aria-hidden>
+                ▼
+              </span>
+            </div>
             <div className="select-wrap">
               <select
                 className="select-styled"

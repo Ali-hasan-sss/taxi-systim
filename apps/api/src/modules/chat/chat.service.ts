@@ -704,6 +704,27 @@ export const chatService = {
     }
   },
 
+  /**
+   * عند اكتمال/إلغاء الطلب: اعتبار رسائل غرفة الطلب مقروءة للمنسق (مسح الشارة).
+   */
+  async clearUnreadForOrderRoom(
+    orderId: string
+  ): Promise<{ roomId: string; coordinatorUserId: string | null } | null> {
+    const room = await prisma.chatRoom.findUnique({
+      where: { orderId },
+      select: {
+        id: true,
+        order: { select: { coordinator: { select: { userId: true } } } }
+      }
+    });
+    if (!room) return null;
+    const coordinatorUserId = room.order?.coordinator?.userId ?? null;
+    if (coordinatorUserId) {
+      await this.markRoomReadByUserId(room.id, coordinatorUserId);
+    }
+    return { roomId: room.id, coordinatorUserId };
+  },
+
   async sendTextMessage(roomId: string, userId: string, role: Role, body: string, apiBase: string) {
     const ctx = await getUserContext(userId, role);
     const room = await assertRoomAccess(roomId, userId, role, ctx.coordinatorId, ctx.driverId);

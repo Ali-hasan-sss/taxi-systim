@@ -118,6 +118,7 @@ export default function ChatTab() {
       setArchivingId(room.id);
       void archiveChatRoom(room.id)
         .then(() => {
+          useCoordinatorStore.getState().markChatRoomRead(room.id);
           setRooms((prev) => prev.filter((r) => r.id !== room.id));
           feedback.success("تمت أرشفة المحادثة.");
         })

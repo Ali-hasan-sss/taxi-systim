@@ -1,5 +1,5 @@
 import { useTheme, useThemedStyles } from "@taxi/expo-theme";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Modal,
   Pressable,
@@ -7,6 +7,7 @@ import {
   View,
   useWindowDimensions
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { rtlText } from "./rtl-text";
 
 export type FeedbackTone = "success" | "error" | "warning" | "info";
@@ -27,16 +28,53 @@ type DialogState =
       tone: FeedbackTone;
       title: string;
       body: string;
+    }
+  | {
+      variant: "autoFareCompleted";
+      title: string;
+      driverName: string;
+      pickupAddress: string;
+      distanceKm: string | null;
+      fareText: string;
     };
 
+type ToastState = { tone: FeedbackTone; title: string; body: string };
+
 let setDialogGlobal: ((d: DialogState | null) => void) | null = null;
+let setToastGlobal: ((t: ToastState | null) => void) | null = null;
+let currentDialogGlobal: DialogState | null = null;
+const queuedDialogs: DialogState[] = [];
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
 function openDialog(next: DialogState) {
+  // إشعار التسعير الآلي يبقى ظاهراً حتى «موافق» — لا يُستبدل بإشعار لاحق
+  if (currentDialogGlobal?.variant === "autoFareCompleted" && next.variant !== "autoFareCompleted") {
+    queuedDialogs.push(next);
+    return;
+  }
+  if (next.variant === "autoFareCompleted") {
+    queuedDialogs.length = 0;
+  }
+  currentDialogGlobal = next;
   setDialogGlobal?.(next);
 }
 
 function closeDialog() {
-  setDialogGlobal?.(null);
+  const next = queuedDialogs.shift() ?? null;
+  currentDialogGlobal = next;
+  setDialogGlobal?.(next);
+}
+
+function showToast(next: ToastState, durationMs = 2000) {
+  if (toastTimer) {
+    clearTimeout(toastTimer);
+    toastTimer = null;
+  }
+  setToastGlobal?.(next);
+  toastTimer = setTimeout(() => {
+    setToastGlobal?.(null);
+    toastTimer = null;
+  }, durationMs);
 }
 
 /**
@@ -44,7 +82,10 @@ function closeDialog() {
  */
 export function FeedbackHost() {
   const [dialog, setDialog] = useState<DialogState | null>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const dialogRef = useRef<DialogState | null>(null);
   const { width } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
   const { theme } = useTheme();
   const cardMaxWidth = Math.min(400, width - 48);
   const styles = useThemedStyles((t) => ({
@@ -54,6 +95,51 @@ export function FeedbackHost() {
       justifyContent: "center" as const,
       alignItems: "center" as const,
       paddingHorizontal: 24
+    },
+    topBackdrop: {
+      flex: 1,
+      backgroundColor: "rgba(15, 23, 42, 0.18)",
+      justifyContent: "flex-start" as const,
+      alignItems: "center" as const,
+      paddingHorizontal: 12
+    },
+    toastOverlay: {
+      flex: 1,
+      justifyContent: "flex-start" as const,
+      alignItems: "center" as const,
+      paddingHorizontal: 12,
+      backgroundColor: "transparent"
+    },
+    toastBanner: {
+      width: "100%",
+      maxWidth: 520,
+      backgroundColor: t.colors.modalBg,
+      borderRadius: 12,
+      paddingVertical: 10,
+      paddingHorizontal: 14,
+      borderWidth: 1,
+      borderColor: t.colors.modalBorder,
+      borderTopWidth: 3,
+      direction: "rtl" as const,
+      shadowColor: t.colors.shadow,
+      shadowOffset: { width: 0, height: 4 },
+      shadowOpacity: 0.18,
+      shadowRadius: 8,
+      elevation: 6
+    },
+    toastTitle: {
+      fontSize: 13,
+      fontWeight: "800" as const,
+      color: t.colors.text,
+      ...rtlText,
+      lineHeight: 18
+    },
+    toastBody: {
+      marginTop: 2,
+      fontSize: 12,
+      lineHeight: 17,
+      color: t.colors.textSecondary,
+      ...rtlText
     },
     card: {
       width: "100%",
@@ -72,6 +158,23 @@ export function FeedbackHost() {
       shadowRadius: 16,
       elevation: 12
     },
+    topBanner: {
+      width: "100%",
+      maxWidth: 520,
+      backgroundColor: t.colors.modalBg,
+      borderRadius: 12,
+      paddingVertical: 10,
+      paddingHorizontal: 12,
+      borderWidth: 1,
+      borderColor: t.colors.modalBorder,
+      borderTopWidth: 3,
+      direction: "rtl" as const,
+      shadowColor: t.colors.shadow,
+      shadowOffset: { width: 0, height: 4 },
+      shadowOpacity: 0.2,
+      shadowRadius: 10,
+      elevation: 8
+    },
     title: {
       fontSize: 18,
       fontWeight: "800" as const,
@@ -79,6 +182,42 @@ export function FeedbackHost() {
       ...rtlText,
       marginBottom: 12,
       lineHeight: 26
+    },
+    bannerTitle: {
+      fontSize: 13,
+      fontWeight: "800" as const,
+      color: t.colors.text,
+      ...rtlText,
+      marginBottom: 4,
+      lineHeight: 18
+    },
+    bannerLine: {
+      fontSize: 12,
+      lineHeight: 17,
+      color: t.colors.textSecondary,
+      ...rtlText
+    },
+    bannerMeta: {
+      marginTop: 4,
+      fontSize: 12,
+      lineHeight: 17,
+      fontWeight: "700" as const,
+      color: t.colors.text,
+      ...rtlText
+    },
+    bannerOkBtn: {
+      alignSelf: "stretch" as const,
+      marginTop: 8,
+      paddingVertical: 8,
+      borderRadius: 10,
+      backgroundColor: t.colors.primary,
+      alignItems: "center" as const
+    },
+    bannerOkText: {
+      color: t.colors.textInverse,
+      fontWeight: "800" as const,
+      fontSize: 13,
+      ...rtlText
     },
     body: {
       fontSize: 15,
@@ -150,13 +289,24 @@ export function FeedbackHost() {
   }));
 
   useEffect(() => {
-    setDialogGlobal = setDialog;
+    setDialogGlobal = (next) => {
+      dialogRef.current = next;
+      setDialog(next);
+    };
+    setToastGlobal = setToast;
     return () => {
       setDialogGlobal = null;
+      setToastGlobal = null;
+      if (toastTimer) {
+        clearTimeout(toastTimer);
+        toastTimer = null;
+      }
     };
   }, []);
 
   const onBackdropPress = useCallback(() => {
+    // إشعار التسعير الآلي لا يُغلق بالضغط خارجاً — فقط عبر «موافق»
+    if (dialogRef.current?.variant === "autoFareCompleted") return;
     closeDialog();
   }, []);
 
@@ -171,8 +321,6 @@ export function FeedbackHost() {
     closeDialog();
   }, []);
 
-  if (!dialog) return null;
-
   const toneAccent: Record<FeedbackTone, string> = {
     success: theme.colors.success,
     error: theme.colors.danger,
@@ -180,69 +328,142 @@ export function FeedbackHost() {
     info: theme.colors.info
   };
 
+  const toastNode = toast ? (
+    <Modal visible transparent animationType="fade" statusBarTranslucent>
+      <View
+        style={[styles.toastOverlay, { paddingTop: Math.max(insets.top, 8) + 8 }]}
+        pointerEvents="box-none"
+      >
+        <View style={[styles.toastBanner, { borderTopColor: toneAccent[toast.tone] }]}>
+          <Text style={styles.toastTitle}>{toast.title}</Text>
+          {toast.body ? (
+            <Text style={styles.toastBody} numberOfLines={3}>
+              {toast.body}
+            </Text>
+          ) : null}
+        </View>
+      </View>
+    </Modal>
+  ) : null;
+
+  if (!dialog) return toastNode;
+
   const accent =
     dialog.variant === "alert"
       ? toneAccent[dialog.tone]
-      : dialog.tone
-        ? toneAccent[dialog.tone]
-        : dialog.destructive
-          ? theme.colors.danger
-          : theme.colors.primary;
+      : dialog.variant === "autoFareCompleted"
+        ? toneAccent.success
+        : dialog.tone
+          ? toneAccent[dialog.tone]
+          : dialog.destructive
+            ? theme.colors.danger
+            : theme.colors.primary;
+
+  if (dialog.variant === "autoFareCompleted") {
+    return (
+      <>
+        {toastNode}
+        <Modal
+          visible
+          transparent
+          animationType="fade"
+          statusBarTranslucent
+          onRequestClose={() => {
+            /* يبقى حتى موافق */
+          }}
+        >
+          <Pressable
+            style={[styles.topBackdrop, { paddingTop: Math.max(insets.top, 8) + 8 }]}
+            onPress={onBackdropPress}
+          >
+            <Pressable
+              style={[styles.topBanner, { borderTopColor: accent }]}
+              onPress={(e) => e.stopPropagation()}
+            >
+              <Text style={styles.bannerTitle}>{dialog.title}</Text>
+              <Text style={styles.bannerLine} numberOfLines={1}>
+                السائق: {dialog.driverName}
+              </Text>
+              <Text style={styles.bannerLine} numberOfLines={1}>
+                من: {dialog.pickupAddress}
+              </Text>
+              <Text style={styles.bannerMeta} numberOfLines={1}>
+                {dialog.distanceKm ? `المسافة ${dialog.distanceKm}` : "المسافة —"}
+                {"  ·  "}
+                الأجرة {dialog.fareText}
+              </Text>
+              <Pressable
+                onPress={handleAlertOk}
+                style={({ pressed }) => [styles.bannerOkBtn, pressed && styles.pressed]}
+                accessibilityRole="button"
+                accessibilityLabel="موافق"
+              >
+                <Text style={styles.bannerOkText}>موافق</Text>
+              </Pressable>
+            </Pressable>
+          </Pressable>
+        </Modal>
+      </>
+    );
+  }
 
   return (
-    <Modal
-      visible
-      transparent
-      animationType="fade"
-      statusBarTranslucent
-      onRequestClose={closeDialog}
-    >
-      <Pressable
-        style={styles.backdrop}
-        onPress={onBackdropPress}
-        accessibilityLabel="إغلاق"
+    <>
+      {toastNode}
+      <Modal
+        visible
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={closeDialog}
       >
         <Pressable
-          style={[styles.card, { maxWidth: cardMaxWidth, borderLeftColor: accent }]}
-          onPress={(e) => e.stopPropagation()}
+          style={styles.backdrop}
+          onPress={onBackdropPress}
+          accessibilityLabel="إغلاق"
         >
-          <Text style={styles.title}>{dialog.title}</Text>
-          <Text style={styles.body}>{dialog.body}</Text>
+          <Pressable
+            style={[styles.card, { maxWidth: cardMaxWidth, borderLeftColor: accent }]}
+            onPress={(e) => e.stopPropagation()}
+          >
+            <Text style={styles.title}>{dialog.title}</Text>
+            <Text style={styles.body}>{dialog.body}</Text>
 
-          {dialog.variant === "confirm" ? (
-            <View style={styles.actionsRow}>
+            {dialog.variant === "confirm" ? (
+              <View style={styles.actionsRow}>
+                <Pressable
+                  onPress={closeDialog}
+                  style={({ pressed }) => [styles.btnSecondary, pressed && styles.pressed]}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.btnSecondaryText}>{dialog.cancelLabel}</Text>
+                </Pressable>
+                <Pressable
+                  onPress={handleConfirm}
+                  style={({ pressed }) => [
+                    dialog.destructive ? styles.btnDanger : styles.btnPrimary,
+                    pressed && styles.pressed
+                  ]}
+                  accessibilityRole="button"
+                >
+                  <Text style={dialog.destructive ? styles.btnDangerText : styles.btnPrimaryText}>
+                    {dialog.confirmLabel}
+                  </Text>
+                </Pressable>
+              </View>
+            ) : (
               <Pressable
-                onPress={closeDialog}
-                style={({ pressed }) => [styles.btnSecondary, pressed && styles.pressed]}
+                onPress={handleAlertOk}
+                style={({ pressed }) => [styles.btnPrimaryFull, pressed && styles.pressed]}
                 accessibilityRole="button"
               >
-                <Text style={styles.btnSecondaryText}>{dialog.cancelLabel}</Text>
+                <Text style={styles.btnPrimaryText}>موافق</Text>
               </Pressable>
-              <Pressable
-                onPress={handleConfirm}
-                style={({ pressed }) => [
-                  dialog.destructive ? styles.btnDanger : styles.btnPrimary,
-                  pressed && styles.pressed
-                ]}
-                accessibilityRole="button"
-              >
-                <Text style={dialog.destructive ? styles.btnDangerText : styles.btnPrimaryText}>
-                  {dialog.confirmLabel}
-                </Text>
-              </Pressable>
-            </View>
-          ) : (
-            <Pressable
-              onPress={handleAlertOk}
-              style={({ pressed }) => [styles.btnPrimaryFull, pressed && styles.pressed]}
-              accessibilityRole="button"
-            >
-              <Text style={styles.btnPrimaryText}>موافق</Text>
-            </Pressable>
-          )}
+            )}
+          </Pressable>
         </Pressable>
-      </Pressable>
-    </Modal>
+      </Modal>
+    </>
   );
 }
 
@@ -258,6 +479,28 @@ export const feedback = {
   },
   info(message: string, title: string) {
     openDialog({ variant: "alert", tone: "info", title, body: message });
+  },
+
+  /** إشعار رفيع أعلى الشاشة يختفي تلقائياً */
+  toast(message: string, title = "تم", tone: FeedbackTone = "success") {
+    showToast({ tone, title, body: message }, 2000);
+  },
+
+  /** إشعار رفيع أعلى الشاشة عند اكتمال طلب مسعر آلياً — يبقى حتى موافق */
+  autoFareCompleted(opts: {
+    driverName?: string | null;
+    pickupAddress?: string | null;
+    distanceKm: string | null;
+    fareText: string;
+  }) {
+    openDialog({
+      variant: "autoFareCompleted",
+      title: "طلب مسعر آلياً — اكتمل",
+      driverName: opts.driverName?.trim() || "سائق",
+      pickupAddress: opts.pickupAddress?.trim() || "—",
+      distanceKm: opts.distanceKm,
+      fareText: opts.fareText
+    });
   },
 
   /** نفس شكل نافذة التأكيد — عنوان ونص وأزرار رجوع / إلغاء */

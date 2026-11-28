@@ -7,6 +7,7 @@ import { DriverScreenBackground } from "../src/components/DriverScreenBackground
 import { getDriverLocationAccessState, isDriverLocationReady } from "../src/lib/location-access";
 import { ensurePushRegistrationForDriver } from "../src/lib/expo-push";
 import { getDriverSession } from "../src/lib/session";
+import { tryStartDriverWork } from "../src/lib/start-work";
 import { useDriverStore } from "../src/store";
 
 void SplashScreen.preventAutoHideAsync().catch(() => {});
@@ -33,7 +34,8 @@ export default function Index() {
         if (!alive) return;
 
         if (isDriverLocationReady(locationState)) {
-          useDriverStore.getState().setOnline(true);
+          // بدء العمل تلقائيًا عند الدخول (ما لم يكن موقوفًا من السيرفر/المترتب)
+          await tryStartDriverWork({ silent: true });
           setTarget("/(tabs)");
         } else {
           useDriverStore.getState().setOnline(false);

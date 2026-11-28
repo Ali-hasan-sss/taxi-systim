@@ -19,7 +19,7 @@ import type { AuthRequest } from "../../shared/auth";
 import { AppError } from "../../shared/app-error";
 import { prisma } from "../../shared/prisma";
 import { accountingService } from "../accounting/accounting.service";
-import { emitChatMessage } from "../chat/chat-socket";
+import { emitChatMessage, emitChatRoomArchived } from "../chat/chat-socket";
 import { chatService } from "../chat/chat.service";
 import {
   notifyTelegramDriverAccepted,
@@ -443,6 +443,15 @@ export const ordersController = {
       if (order.status === OrderStatus.COMPLETED) {
         void notifyCoordinatorOrderCompletedPush(order.id);
         void notifyTelegramInvoice(order).catch((error) => console.error("[telegram] invoice", error));
+        void chatService.clearUnreadForOrderRoom(order.id).then((cleared) => {
+          if (io && cleared) {
+            emitChatRoomArchived(io, {
+              roomId: cleared.roomId,
+              orderId: order.id,
+              coordinatorUserId: cleared.coordinatorUserId
+            });
+          }
+        });
       }
       res.json(ordersService.serializeDriverOrderRow(order));
     } catch (e) {
@@ -464,6 +473,17 @@ export const ordersController = {
         } else {
           emitPendingOrderCancelled(io, order.id);
         }
+      }
+      if (order.status === OrderStatus.CANCELLED) {
+        void chatService.clearUnreadForOrderRoom(order.id).then((cleared) => {
+          if (io && cleared) {
+            emitChatRoomArchived(io, {
+              roomId: cleared.roomId,
+              orderId: order.id,
+              coordinatorUserId: cleared.coordinatorUserId
+            });
+          }
+        });
       }
       res.json(ordersService.serializeCoordinatorOrderRow(order));
     } catch (e) {
@@ -538,6 +558,32 @@ export const ordersController = {
     try {
       const row = await ordersService.markInvoiceSentByCoordinator(req.auth!.userId, req.params.orderId);
       res.json(ordersService.serializeCoordinatorOrderRow(row));
+    } catch (e) {
+      next(e);
+    }
+  },
+
+  async orderRoute(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const orderId = req.params.orderId;
+      if (!orderId) {
+        res.status(400).json({ message: "معرّف الطلب مطلوب" });
+        return;
+      }
+      const role = req.auth!.role;
+      if (role === Role.ADMIN) {
+        res.json(await ordersService.getOrderRouteForAdmin(orderId));
+        return;
+      }
+      if (role === Role.COORDINATOR) {
+        res.json(await ordersService.getOrderRouteForCoordinator(orderId, req.auth!.userId));
+        return;
+      }
+      if (role === Role.DRIVER) {
+        res.json(await ordersService.getOrderRouteForDriver(orderId, req.auth!.userId));
+        return;
+      }
+      res.status(403).json({ message: "غير مصرح" });
     } catch (e) {
       next(e);
     }

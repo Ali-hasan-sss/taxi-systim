@@ -3,7 +3,7 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 import * as Clipboard from "expo-clipboard";
 import * as Linking from "expo-linking";
 import type { ReactNode } from "react";
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import {
   ActivityIndicator,
   Modal,
@@ -14,12 +14,14 @@ import {
 } from "react-native";
 import type { CoordinatorOrderRow } from "../lib/api";
 import {
+  coordinatorGetOrderRoute,
   coordinatorMarkCustomerInfoSent,
   coordinatorMarkInvoiceSent,
   coordinatorUpdateCompletedOrderAmount
 } from "../lib/api";
 import { feedback } from "../lib/feedback";
 import { getSession } from "../lib/session";
+import { TripRouteModal } from "./TripRouteModal";
 import { openSmsWithText } from "../lib/sms";
 import {
   formatSyrianPhoneForDisplay,
@@ -363,6 +365,32 @@ export function CoordinatorOrderCard({
       fontSize: 16,
       ...rtlText
     },
+    autoFareMeta: {
+      color: t.colors.success,
+      fontWeight: "800" as const,
+      fontSize: 14,
+      ...rtlText,
+      marginBottom: 8
+    },
+    routeBtn: {
+      flexDirection: "row-reverse" as const,
+      alignItems: "center" as const,
+      gap: 8,
+      alignSelf: "flex-start" as const,
+      backgroundColor: t.colors.buttonSecondaryBg,
+      borderWidth: 1,
+      borderColor: t.colors.borderStrong,
+      borderRadius: 10,
+      paddingVertical: 8,
+      paddingHorizontal: 12,
+      marginBottom: 10
+    },
+    routeBtnText: {
+      color: t.colors.buttonSecondaryText,
+      fontWeight: "800" as const,
+      fontSize: 13,
+      ...rtlText
+    },
     editAmountBtn: {
       backgroundColor: t.colors.buttonSecondaryBg,
       paddingVertical: 6,
@@ -460,9 +488,23 @@ export function CoordinatorOrderCard({
   const [amountModalOpen, setAmountModalOpen] = useState(false);
   const [amountDraft, setAmountDraft] = useState("");
   const [savingAmount, setSavingAmount] = useState(false);
+  const [routeModalOpen, setRouteModalOpen] = useState(false);
   const [sendingWhatsApp, setSendingWhatsApp] = useState<
     "info" | "info_sms" | "invoice" | "invoice_sms" | null
   >(null);
+
+  const loadTripRoute = useCallback(async () => {
+    const session = await getSession();
+    if (!session?.accessToken) throw new Error("انتهت الجلسة. سجّل الدخول مجددًا.");
+    const route = await coordinatorGetOrderRoute(session.accessToken, item.id);
+    return {
+      pickupAddress: route.pickupAddress,
+      dropoffAddress: route.dropoffAddress,
+      driverName: route.driverName,
+      tripDistanceMeters: route.tripDistanceMeters,
+      points: route.points
+    };
+  }, [item.id]);
 
   const contactPhone = resolveCustomerPhoneForWhatsApp(item);
   const waE164 = contactPhone ? normalizeSyriaPhoneForWaMe(contactPhone) : null;
@@ -672,7 +714,9 @@ export function CoordinatorOrderCard({
           {STATUS_AR[item.status] ?? item.status}
         </Text>
         <Text style={styles.badge}>{BROADCAST_AR[item.broadcastTarget] ?? item.broadcastTarget}</Text>
-        <Text style={styles.badge}>{item.vehicleCondition === "OLD" ? "قديمة" : "جديدة"}</Text>
+        <Text style={styles.badge}>
+          {item.vehicleCondition === "OLD" ? "قديمة" : item.vehicleCondition === "ANY" ? "غير مهم" : "جديدة"}
+        </Text>
         <Text style={styles.badge}>
           {VEHICLE_REQ_AR[item.vehicleRequirement ?? "ANY"] ?? (item.vehicleRequirement ?? "ANY")}
         </Text>
@@ -849,6 +893,26 @@ export function CoordinatorOrderCard({
           سبب الإلغاء: {item.cancelReason.trim()}
         </Text>
       ) : null}
+      {isCompleted &&
+      (item.distanceFare === true || item.source === "TELEGRAM") &&
+      item.tripDistanceMeters != null &&
+      Number.isFinite(item.tripDistanceMeters) ? (
+        <Text style={styles.autoFareMeta}>
+          تسعير آلي — المسافة {(item.tripDistanceMeters / 1000).toFixed(2)} كم — الأجرة {item.amount}{" "}
+          ل.س
+        </Text>
+      ) : null}
+      {isCompleted ? (
+        <Pressable
+          onPress={() => setRouteModalOpen(true)}
+          style={({ pressed }) => [styles.routeBtn, pressed && styles.waBtnPressed]}
+          accessibilityRole="button"
+          accessibilityLabel="عرض مسار الرحلة"
+        >
+          <Ionicons name="map-outline" size={16} color={theme.colors.buttonSecondaryText} />
+          <Text style={styles.routeBtnText}>عرض مسار الرحلة</Text>
+        </Pressable>
+      ) : null}
       <View style={styles.row}>
         <Text style={styles.amount}>المبلغ: {item.amount}</Text>
         {isCompletedArchive ? (
@@ -911,6 +975,13 @@ export function CoordinatorOrderCard({
           </Pressable>
         </Pressable>
       </Modal>
+
+      <TripRouteModal
+        open={routeModalOpen}
+        onClose={() => setRouteModalOpen(false)}
+        summaryTitle={`${item.pickupAddress} ← ${item.dropoffAddress}`}
+        loadRoute={loadTripRoute}
+      />
     </View>
   );
 }

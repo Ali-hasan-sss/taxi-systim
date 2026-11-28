@@ -2,7 +2,7 @@
   "expo": {
     "name": "منسق برو",
     "slug": "taxi-coordinator",
-    "version": "1.0.19",
+    "version": "1.0.20",
     "orientation": "portrait",
     "scheme": "taxi-coordinator",
     "userInterfaceStyle": "dark",
@@ -125,7 +125,7 @@
     "android": {
       "package": "com.taxioffice.coordinator",
       "googleServicesFile": "./google-services.json",
-      "versionCode": 19,
+      "versionCode": 20,
       "usesCleartextTraffic": true,
       "supportsRTL": true,
       "softwareKeyboardLayoutMode": "resize",
@@ -146,7 +146,7 @@
     },
     "extra": {
       "router": {},
-      "mapTileUrlTemplate": "https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png",
+      "mapTileUrlTemplate": "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
       "eas": {
         "projectId": "940978d6-15fc-421b-974b-f68c94e550a1"
       }

@@ -610,7 +610,17 @@ export default function OrdersTab() {
         }
       };
       const onStatusUpdated = (raw: unknown) => {
-        const p = raw as { coordinatorId?: string; status?: string };
+        const p = raw as {
+          coordinatorId?: string;
+          status?: string;
+          customerName?: string;
+          driverName?: string | null;
+          pickupAddress?: string;
+          amount?: number | string;
+          tripDistanceMeters?: number | null;
+          distanceFare?: boolean;
+          source?: string;
+        };
         const cid = myCoordinatorIdRef.current;
         if (!cid || p?.coordinatorId !== cid) {
           maybeReload(p);
@@ -621,7 +631,25 @@ export default function OrdersTab() {
         } else if (p.status === "EN_ROUTE_TO_CUSTOMER") {
           void playCoordinatorOrderPushSound("ORDER_NEEDS_INFO");
         } else if (p.status === "COMPLETED") {
-          void playCoordinatorOrderPushSound("ORDER_NEEDS_INVOICE");
+          const autoPriced = p.distanceFare === true || p.source === "TELEGRAM";
+          if (autoPriced) {
+            void playCoordinatorOrderPushSound("ORDER_COMPLETED");
+            const meters = Number(p.tripDistanceMeters);
+            const km =
+              Number.isFinite(meters) && meters >= 0 ? `${(meters / 1000).toFixed(2)} كم` : null;
+            const fare = Number(p.amount);
+            const fareText = Number.isFinite(fare)
+              ? `${new Intl.NumberFormat("ar-SY", { maximumFractionDigits: 0 }).format(fare)} ل.س`
+              : `${p.amount ?? "—"} ل.س`;
+            feedback.autoFareCompleted({
+              driverName: typeof p.driverName === "string" ? p.driverName : "سائق",
+              pickupAddress: typeof p.pickupAddress === "string" ? p.pickupAddress : "—",
+              distanceKm: km,
+              fareText
+            });
+          } else {
+            void playCoordinatorOrderPushSound("ORDER_NEEDS_INVOICE");
+          }
         }
         maybeReload(p);
       };

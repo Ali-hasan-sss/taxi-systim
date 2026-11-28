@@ -1,9 +1,11 @@
 import { OrderStatus } from "@prisma/client";
 import { haversineMeters, isTeleport, isUsableGps, TRIP_MAX_ACCURACY_METERS } from "../../shared/gps-point";
 import { prisma } from "../../shared/prisma";
+import { snapTripToRoads } from "../../shared/road-route";
 import { pathDistanceMeters } from "./telegram-fare";
 
-const MIN_MOVE_METERS = 15;
+/** عتبة أقل لتخزين نقاط أكثر → مطابقة أفضل للطرق */
+const MIN_MOVE_METERS = 8;
 
 type CacheEntry = {
   orderId: string | null;
@@ -104,4 +106,48 @@ export async function measureTelegramTripMeters(orderId: string): Promise<number
     select: { lat: true, lng: true, recordedAt: true }
   });
   return pathDistanceMeters(points);
+}
+
+/**
+ * مسافة الطريق عبر OSRM + هندسة مطابقة للشوارع (إن توفرت).
+ * عند فشل الشبكة يُرجع مسافة الهافرساين فقط بدون هندسة مطابقة.
+ */
+export async function measureAndSnapTripPath(
+  orderId: string,
+  extraPoints?: Array<{ lat: number; lng: number; at?: number }>
+): Promise<{ meters: number; snappedPoints: Array<{ lat: number; lng: number }> | null }> {
+  const dbPoints = await prisma.driverLocationHistory.findMany({
+    where: { orderId },
+    orderBy: [{ recordedAt: "asc" }, { id: "asc" }],
+    select: { lat: true, lng: true, recordedAt: true }
+  });
+
+  const merged: Array<{ lat: number; lng: number; at?: number }> = dbPoints.map((p) => ({
+    lat: p.lat,
+    lng: p.lng,
+    at: p.recordedAt.getTime()
+  }));
+  if (extraPoints?.length) {
+    for (const point of extraPoints) {
+      if (!Number.isFinite(point.lat) || !Number.isFinite(point.lng)) continue;
+      merged.push({ lat: point.lat, lng: point.lng, at: point.at });
+    }
+  }
+
+  const haversine = pathDistanceMeters(
+    merged.map((p, index) => ({
+      lat: p.lat,
+      lng: p.lng,
+      recordedAt: new Date(typeof p.at === "number" && Number.isFinite(p.at) ? p.at : Date.now() + index)
+    }))
+  );
+
+  const snapped = await snapTripToRoads(merged.map((p) => ({ lat: p.lat, lng: p.lng })));
+  if (!snapped) {
+    return { meters: haversine, snappedPoints: null };
+  }
+  return {
+    meters: Math.max(haversine, snapped.distanceMeters),
+    snappedPoints: snapped.points
+  };
 }

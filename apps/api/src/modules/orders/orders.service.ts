@@ -37,7 +37,13 @@ import {
 import { notifyDriverCompensation, notifyDriverFine } from "../../shared/driver-notifications";
 import { reverseGeocodePlace, sanitizePlaceName } from "../../shared/reverse-geocode";
 import { telegramTripFare } from "../telegram/telegram-fare";
-import { measureTelegramTripMeters, recordTelegramTripPoint, rememberTelegramTrip, replaceOrderPathFromDevice } from "../telegram/trip-track";
+import { snapTripToRoads } from "../../shared/road-route";
+import {
+  measureAndSnapTripPath,
+  recordTelegramTripPoint,
+  rememberTelegramTrip,
+  replaceOrderPathFromDevice
+} from "../telegram/trip-track";
 
 const orderIncludeDriverUser = {
   driver: { include: { user: { select: { fullName: true, phone: true } } } },
@@ -2100,6 +2106,28 @@ export const ordersService = {
         accuracy: point.accuracy
       });
     }
+
+    /** مطابقة للطرق قبل المعاملة (شبكة خارجية) لحساب أجرة أدق */
+    let precomputedTripMeters: number | null = null;
+    let snappedPathPoints: Array<{ lat: number; lng: number }> | null = null;
+    if (
+      preview &&
+      (preview.source === OrderSource.TELEGRAM || preview.distanceFare) &&
+      preview.status === OrderStatus.STARTED
+    ) {
+      const devicePath = point?.pathPoints?.filter(
+        (item) => Number.isFinite(item.lat) && Number.isFinite(item.lng)
+      );
+      const snapped = await measureAndSnapTripPath(orderId, devicePath);
+      const reported = point?.pathMeters;
+      const deviceMeters =
+        reported != null && Number.isFinite(reported) && reported >= 0 && reported <= 200_000
+          ? Math.round(reported)
+          : 0;
+      precomputedTripMeters = Math.max(snapped.meters, deviceMeters);
+      snappedPathPoints = snapped.snappedPoints;
+    }
+
     const result = await prisma.$transaction(async (tx) => {
       const driver = await tx.driver.findUnique({ where: { userId: driverUserId } });
       if (!driver) throw new AppError("ملف السائق غير موجود", 404);
@@ -2127,13 +2155,7 @@ export const ordersService = {
       let amount = toNum(order.amount);
       let tripDistanceMeters: number | null = null;
       if (order.source === OrderSource.TELEGRAM || order.distanceFare) {
-        const traced = await measureTelegramTripMeters(order.id);
-        const reported = point?.pathMeters;
-        const deviceMeters =
-          reported != null && Number.isFinite(reported) && reported >= 0 && reported <= 200_000
-            ? Math.round(reported)
-            : 0;
-        tripDistanceMeters = Math.max(traced, deviceMeters);
+        tripDistanceMeters = precomputedTripMeters ?? 0;
         amount = telegramTripFare(
           tripDistanceMeters,
           toNum(setting.telegramMinFare ?? 150),
@@ -2234,11 +2256,16 @@ export const ordersService = {
     scheduleDriverDebtWorkSync(result.driverId);
     if (result.driverId) {
       rememberTelegramTrip(result.driverId, null);
-      const pathPoints = point?.pathPoints?.filter(
-        (item) => Number.isFinite(item.lat) && Number.isFinite(item.lng)
-      );
-      if (pathPoints && pathPoints.length >= 2) {
-        await replaceOrderPathFromDevice(result.driverId, orderId, pathPoints);
+      // فضّل المسار المطابق للطرق للعرض؛ وإلا مسار الجهاز الخام
+      if (snappedPathPoints && snappedPathPoints.length >= 2) {
+        await replaceOrderPathFromDevice(result.driverId, orderId, snappedPathPoints);
+      } else {
+        const pathPoints = point?.pathPoints?.filter(
+          (item) => Number.isFinite(item.lat) && Number.isFinite(item.lng)
+        );
+        if (pathPoints && pathPoints.length >= 2) {
+          await replaceOrderPathFromDevice(result.driverId, orderId, pathPoints);
+        }
       }
     }
     const promoAmount = toNum(result.discountAmount ?? 0);
@@ -2538,6 +2565,21 @@ export const ordersService = {
   },
 
   async getOrderRouteForAdmin(orderId: string) {
+    return this.getOrderRoute(orderId, { role: Role.ADMIN });
+  },
+
+  async getOrderRouteForCoordinator(orderId: string, coordinatorUserId: string) {
+    return this.getOrderRoute(orderId, { role: Role.COORDINATOR, userId: coordinatorUserId });
+  },
+
+  async getOrderRouteForDriver(orderId: string, driverUserId: string) {
+    return this.getOrderRoute(orderId, { role: Role.DRIVER, userId: driverUserId });
+  },
+
+  async getOrderRoute(
+    orderId: string,
+    access: { role: Role; userId?: string }
+  ) {
     const order = await prisma.order.findUnique({
       where: { id: orderId },
       select: {
@@ -2546,28 +2588,63 @@ export const ordersService = {
         dropoffAddress: true,
         status: true,
         tripDistanceMeters: true,
+        coordinatorId: true,
+        driverId: true,
         driver: { select: { user: { select: { fullName: true } } } }
       }
     });
     if (!order) throw new AppError("الطلب غير موجود", 404);
+
+    if (access.role === Role.COORDINATOR) {
+      if (!access.userId) throw new AppError("غير مصرح", 403);
+      const coordinator = await prisma.coordinator.findUnique({
+        where: { userId: access.userId },
+        select: { id: true }
+      });
+      if (!coordinator || order.coordinatorId !== coordinator.id) {
+        throw new AppError("الطلب غير موجود أو لا يخصّك", 404);
+      }
+    } else if (access.role === Role.DRIVER) {
+      if (!access.userId) throw new AppError("غير مصرح", 403);
+      const driver = await prisma.driver.findUnique({
+        where: { userId: access.userId },
+        select: { id: true }
+      });
+      if (!driver || order.driverId !== driver.id) {
+        throw new AppError("الطلب غير موجود أو غير مصرح", 404);
+      }
+    }
+
     const points = await prisma.driverLocationHistory.findMany({
       where: { orderId },
       orderBy: [{ recordedAt: "asc" }, { id: "asc" }],
       take: 5000,
       select: { lat: true, lng: true, recordedAt: true }
     });
+
+    // عند العرض: طابق المسار للطرق حتى تختفي الخطوط المستقيمة للطلبات القديمة أيضًا
+    const snapped = points.length >= 2 ? await snapTripToRoads(points.map((p) => ({ lat: p.lat, lng: p.lng }))) : null;
+    const displayPoints =
+      snapped && snapped.points.length >= 2
+        ? snapped.points.map((point, index) => ({
+            lat: point.lat,
+            lng: point.lng,
+            recordedAt: points[Math.min(index, points.length - 1)]!.recordedAt.toISOString()
+          }))
+        : points.map((point) => ({
+            lat: point.lat,
+            lng: point.lng,
+            recordedAt: point.recordedAt.toISOString()
+          }));
+
     return {
       orderId: order.id,
       pickupAddress: order.pickupAddress,
       dropoffAddress: order.dropoffAddress,
       status: order.status,
       driverName: order.driver?.user.fullName?.trim() || null,
-      tripDistanceMeters: order.tripDistanceMeters,
-      points: points.map((point) => ({
-        lat: point.lat,
-        lng: point.lng,
-        recordedAt: point.recordedAt.toISOString()
-      }))
+      tripDistanceMeters: order.tripDistanceMeters ?? snapped?.distanceMeters ?? null,
+      points: displayPoints
     };
   },
 

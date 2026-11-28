@@ -32,7 +32,8 @@ const VEHICLE_KIND_LABELS: Record<VehicleKind, string> = {
 
 const VEHICLE_CONDITION_LABELS: Record<VehicleCondition, string> = {
   NEW: "جديدة",
-  OLD: "قديمة"
+  OLD: "قديمة",
+  ANY: "غير مهم"
 };
 
 function syriaTodayYmd(): string {

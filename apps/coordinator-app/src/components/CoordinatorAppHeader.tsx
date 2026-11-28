@@ -1,9 +1,11 @@
 import { AppBrandMark, useBranding } from "@taxi/expo-branding";
 import { ThemeToggleRow, useTheme, useThemedStyles } from "@taxi/expo-theme";
 import Ionicons from "@expo/vector-icons/Ionicons";
+import * as Application from "expo-application";
+import Constants from "expo-constants";
 import { useRouter } from "expo-router";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Dimensions, Modal, Pressable, StyleSheet, Text, View } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Dimensions, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { coordinatorMe } from "../lib/api";
 import { shouldLoadExpoPushModule } from "../lib/push-environment";
@@ -13,6 +15,12 @@ import { useWebInquiryRealtime } from "../lib/use-web-inquiry-realtime";
 import { WebInquiriesNavButton } from "./WebInquiriesNavButton";
 import { CustomersNavButton } from "./CustomersNavButton";
 import { GlassIconCircle } from "./GlassIconCircle";
+
+function resolveAppVersion(): string {
+  const native = Application.nativeApplicationVersion?.trim();
+  if (native) return native;
+  return Constants.expoConfig?.version?.trim() || "—";
+}
 
 export function CoordinatorAppHeader() {
   useWebInquiryRealtime();
@@ -76,14 +84,18 @@ export function CoordinatorAppHeader() {
       borderRadius: 14,
       borderWidth: 1,
       borderColor: t.colors.menuBorder,
-      paddingVertical: 12,
-      paddingHorizontal: 14,
       elevation: 12,
       zIndex: 10,
       shadowColor: t.colors.shadow,
       shadowOffset: { width: 0, height: 8 },
       shadowOpacity: 0.12,
-      shadowRadius: 16
+      shadowRadius: 16,
+      overflow: "hidden" as const
+    },
+    dropdownScroll: { flexGrow: 0 },
+    dropdownScrollContent: {
+      paddingVertical: 12,
+      paddingHorizontal: 14
     },
     dropdownTitle: { fontSize: 16, fontWeight: "800" as const, color: t.colors.menuText, ...rtlText },
     dropdownSubtitle: { marginTop: 4, fontSize: 13, color: t.colors.menuTextSecondary, ...rtlText },
@@ -97,8 +109,22 @@ export function CoordinatorAppHeader() {
       paddingHorizontal: 4
     },
     dropdownActionText: { fontSize: 16, fontWeight: "800" as const, color: t.colors.menuText, ...rtlText, flex: 1 },
-    dropdownLogoutText: { fontSize: 16, fontWeight: "800" as const, color: t.colors.danger, ...rtlText, flex: 1 }
+    dropdownLogoutText: { fontSize: 16, fontWeight: "800" as const, color: t.colors.danger, ...rtlText, flex: 1 },
+    dropdownVersion: {
+      marginTop: 2,
+      fontSize: 12,
+      fontWeight: "600" as const,
+      color: t.colors.menuTextMuted,
+      textAlign: "center" as const
+    }
   }));
+
+  const appVersion = useMemo(() => resolveAppVersion(), []);
+  const menuMaxHeight = useMemo(() => {
+    const winH = Dimensions.get("window").height;
+    const top = userMenuAnchor?.top ?? insets.top + 52;
+    return Math.max(180, winH - top - Math.max(insets.bottom, 12) - 12);
+  }, [userMenuAnchor?.top, insets.top, insets.bottom]);
 
   const refreshIdentity = useCallback(async () => {
     const session = await getSession();
@@ -197,49 +223,85 @@ export function CoordinatorAppHeader() {
           <Pressable style={styles.menuBackdrop} onPress={closeMenu} />
           <View style={styles.menuPositionLayer} pointerEvents="box-none">
             {userMenuAnchor ? (
-              <View style={[styles.dropdownPanel, { top: userMenuAnchor.top, left: userMenuAnchor.left, width: userMenuAnchor.width }]}>
-                <Text style={styles.dropdownTitle} numberOfLines={1}>{name || "منسق"}</Text>
-                <Text style={styles.dropdownSubtitle} numberOfLines={1}>{phoneDisplay}</Text>
-                <View style={styles.dropdownDivider} />
-                <Pressable
-                  style={styles.dropdownRow}
-                  onPress={() => {
-                    closeMenu();
-                    router.push("/change-password");
+              <View
+                style={[
+                  styles.dropdownPanel,
+                  {
+                    top: userMenuAnchor.top,
+                    left: userMenuAnchor.left,
+                    width: userMenuAnchor.width,
+                    maxHeight: menuMaxHeight
+                  }
+                ]}
+              >
+                <ScrollView
+                  style={styles.dropdownScroll}
+                  contentContainerStyle={styles.dropdownScrollContent}
+                  nestedScrollEnabled
+                  keyboardShouldPersistTaps="handled"
+                  bounces={false}
+                  showsVerticalScrollIndicator
+                >
+                  <Text style={styles.dropdownTitle} numberOfLines={1}>
+                    {name || "منسق"}
+                  </Text>
+                  <Text style={styles.dropdownSubtitle} numberOfLines={1}>
+                    {phoneDisplay}
+                  </Text>
+                  <View style={styles.dropdownDivider} />
+                  <Pressable
+                    style={styles.dropdownRow}
+                    onPress={() => {
+                      closeMenu();
+                      router.push("/change-password");
+                    }}
+                  >
+                    <Text style={styles.dropdownActionText}>تغيير كلمة المرور</Text>
+                    <Ionicons name="key-outline" size={22} color={theme.colors.text} />
+                  </Pressable>
+                  <View style={styles.dropdownDivider} />
+                  <Pressable
+                    style={styles.dropdownRow}
+                    onPress={() => {
+                      closeMenu();
+                    router.push("/(tabs)/drivers");
                   }}
                 >
-                  <Text style={styles.dropdownActionText}>تغيير كلمة المرور</Text>
-                  <Ionicons name="key-outline" size={22} color={theme.colors.text} />
+                  <Text style={styles.dropdownActionText}>السائقون</Text>
+                  <Ionicons name="map-outline" size={22} color={theme.colors.text} />
                 </Pressable>
-                <View style={styles.dropdownDivider} />
-                <Pressable
-                  style={styles.dropdownRow}
-                  onPress={() => {
-                    closeMenu();
-                    router.push("/(tabs)/archive");
-                  }}
-                >
-                  <Text style={styles.dropdownActionText}>الأرشيف</Text>
-                  <Ionicons name="archive-outline" size={22} color={theme.colors.text} />
-                </Pressable>
-                <View style={styles.dropdownDivider} />
-                <Pressable
-                  style={styles.dropdownRow}
-                  onPress={() => {
-                    closeMenu();
-                    router.push("/(tabs)/reports");
-                  }}
-                >
-                  <Text style={styles.dropdownActionText}>التقارير</Text>
-                  <Ionicons name="bar-chart-outline" size={22} color={theme.colors.text} />
-                </Pressable>
-                <View style={styles.dropdownDivider} />
-                <ThemeToggleRow inMenu />
-                <View style={styles.dropdownDivider} />
-                <Pressable style={styles.dropdownRow} onPress={() => void logout()}>
-                  <Text style={styles.dropdownLogoutText}>تسجيل الخروج</Text>
-                  <Ionicons name="log-out-outline" size={22} color={theme.colors.dangerText} />
-                </Pressable>
+                  <View style={styles.dropdownDivider} />
+                  <Pressable
+                    style={styles.dropdownRow}
+                    onPress={() => {
+                      closeMenu();
+                      router.push("/(tabs)/archive");
+                    }}
+                  >
+                    <Text style={styles.dropdownActionText}>الأرشيف</Text>
+                    <Ionicons name="archive-outline" size={22} color={theme.colors.text} />
+                  </Pressable>
+                  <View style={styles.dropdownDivider} />
+                  <Pressable
+                    style={styles.dropdownRow}
+                    onPress={() => {
+                      closeMenu();
+                      router.push("/(tabs)/reports");
+                    }}
+                  >
+                    <Text style={styles.dropdownActionText}>التقارير</Text>
+                    <Ionicons name="bar-chart-outline" size={22} color={theme.colors.text} />
+                  </Pressable>
+                  <View style={styles.dropdownDivider} />
+                  <ThemeToggleRow inMenu />
+                  <View style={styles.dropdownDivider} />
+                  <Pressable style={styles.dropdownRow} onPress={() => void logout()}>
+                    <Text style={styles.dropdownLogoutText}>تسجيل الخروج</Text>
+                    <Ionicons name="log-out-outline" size={22} color={theme.colors.dangerText} />
+                  </Pressable>
+                  <View style={styles.dropdownDivider} />
+                  <Text style={styles.dropdownVersion}>الإصدار {appVersion}</Text>
+                </ScrollView>
               </View>
             ) : null}
           </View>

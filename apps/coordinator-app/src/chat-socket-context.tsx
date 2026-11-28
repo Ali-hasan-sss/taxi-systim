@@ -67,9 +67,15 @@ export function ChatSocketProvider({ children }: { children: ReactNode }) {
         if (counted) void playChatMessageSound();
       };
 
+      const onRoomArchived = (payload: { roomId?: string }) => {
+        if (!payload.roomId) return;
+        useCoordinatorStore.getState().markChatRoomRead(payload.roomId);
+      };
+
       socket.on("connect", onConnect);
       if (socket.connected) onConnect();
       socket.on(socketEvents.CHAT_MESSAGE, onMessage);
+      socket.on(socketEvents.CHAT_ROOM_ARCHIVED, onRoomArchived);
       socket.on("disconnect", () => {
         if (!cancelled) scheduleReconnect();
       });
@@ -93,6 +99,7 @@ export function ChatSocketProvider({ children }: { children: ReactNode }) {
       appStateSub.remove();
       socket?.off("connect");
       socket?.off(socketEvents.CHAT_MESSAGE);
+      socket?.off(socketEvents.CHAT_ROOM_ARCHIVED);
       socket?.off("disconnect");
       socket?.off("connect_error");
       socket?.disconnect();

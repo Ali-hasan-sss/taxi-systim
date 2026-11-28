@@ -102,7 +102,8 @@ function holdOrderDraftAfterDisconnect(io: Server, socketId: string) {
 const LEGACY_VEHICLE_ROOMS = ["orders:vehicle:public", "orders:vehicle:private", "orders:vehicle:vip"];
 const ROOM_CONDITION_NEW = "orders:condition:new";
 const ROOM_CONDITION_OLD = "orders:condition:old";
-const VEHICLE_CONDITION_ROOMS: Record<VehicleKind, Record<VehicleCondition, string>> = {
+type DriverCarCondition = typeof VehicleCondition.NEW | typeof VehicleCondition.OLD;
+const VEHICLE_CONDITION_ROOMS: Record<VehicleKind, Record<DriverCarCondition, string>> = {
   [VehicleKind.PUBLIC]: { [VehicleCondition.NEW]: "orders:vehicle:public:new", [VehicleCondition.OLD]: "orders:vehicle:public:old" },
   [VehicleKind.PRIVATE]: { [VehicleCondition.NEW]: "orders:vehicle:private:new", [VehicleCondition.OLD]: "orders:vehicle:private:old" },
   [VehicleKind.VIP]: { [VehicleCondition.NEW]: "orders:vehicle:vip:new", [VehicleCondition.OLD]: "orders:vehicle:vip:old" }
@@ -115,7 +116,9 @@ const ORDER_TARGET_ROOMS = [
 ];
 /** غرفة تطبيقات المنسقين — لاستلام NEW_ORDER دون إرساله لكل السوكيتات */
 const ROOM_COORDINATORS = "coordinators";
-const DRIVER_LOCATION_MIN_INTERVAL_MS = Math.max(1_000, Number(process.env.DRIVER_LOCATION_MIN_INTERVAL_MS ?? 8_000));
+const DRIVER_LOCATION_MIN_INTERVAL_MS = Math.max(1_000, Number(process.env.DRIVER_LOCATION_MIN_INTERVAL_MS ?? 1_000));
+/** موقع أقدم من هذا لا يُرسم على الخريطة حتى لا يبقى مكان سابق بعد انقطاع البث */
+const LIVE_LOCATION_MAX_AGE_MS = Math.max(15_000, Number(process.env.LIVE_LOCATION_MAX_AGE_MS ?? 25_000));
 const DRIVER_BUSY_CACHE_MS = Math.max(1_000, Number(process.env.DRIVER_BUSY_CACHE_MS ?? 15_000));
 const DRIVER_BUSY_STATUSES = new Set<OrderStatus>([
   OrderStatus.ACCEPTED,
@@ -178,17 +181,31 @@ function syncOrderVehicleRooms(
   vehicleCondition: VehicleCondition | null
 ) {
   leaveOrderTargetRooms(socket);
-  const condition = vehicleCondition ?? VehicleCondition.NEW;
+  const condition = vehicleCondition === VehicleCondition.OLD ? VehicleCondition.OLD : VehicleCondition.NEW;
   void socket.join(condition === VehicleCondition.OLD ? ROOM_CONDITION_OLD : ROOM_CONDITION_NEW);
   if (vehicleKind) void socket.join(VEHICLE_CONDITION_ROOMS[vehicleKind][condition]);
 }
 
-function orderBroadcastRoom(order: { vehicleRequirement: OrderVehicleRequirement; vehicleCondition?: VehicleCondition | null }): string {
-  const condition = order.vehicleCondition ?? VehicleCondition.NEW;
-  if (order.vehicleRequirement === OrderVehicleRequirement.PUBLIC) return VEHICLE_CONDITION_ROOMS[VehicleKind.PUBLIC][condition];
-  if (order.vehicleRequirement === OrderVehicleRequirement.PRIVATE) return VEHICLE_CONDITION_ROOMS[VehicleKind.PRIVATE][condition];
-  if (order.vehicleRequirement === OrderVehicleRequirement.VIP) return VEHICLE_CONDITION_ROOMS[VehicleKind.VIP][condition];
-  return condition === VehicleCondition.OLD ? ROOM_CONDITION_OLD : ROOM_CONDITION_NEW;
+function orderBroadcastRooms(order: {
+  vehicleRequirement: OrderVehicleRequirement;
+  vehicleCondition?: VehicleCondition | null;
+}): string[] {
+  const conditions: DriverCarCondition[] =
+    !order.vehicleCondition || order.vehicleCondition === VehicleCondition.ANY
+      ? [VehicleCondition.NEW, VehicleCondition.OLD]
+      : [order.vehicleCondition === VehicleCondition.OLD ? VehicleCondition.OLD : VehicleCondition.NEW];
+  return conditions.map((condition) => {
+    if (order.vehicleRequirement === OrderVehicleRequirement.PUBLIC) {
+      return VEHICLE_CONDITION_ROOMS[VehicleKind.PUBLIC][condition];
+    }
+    if (order.vehicleRequirement === OrderVehicleRequirement.PRIVATE) {
+      return VEHICLE_CONDITION_ROOMS[VehicleKind.PRIVATE][condition];
+    }
+    if (order.vehicleRequirement === OrderVehicleRequirement.VIP) {
+      return VEHICLE_CONDITION_ROOMS[VehicleKind.VIP][condition];
+    }
+    return condition === VehicleCondition.OLD ? ROOM_CONDITION_OLD : ROOM_CONDITION_NEW;
+  });
 }
 
 async function eligibleOnlineDriverDbIdsForOrderVehicle(order: Order): Promise<string[]> {
@@ -274,17 +291,26 @@ async function isDriverOnline(driverId: string): Promise<boolean> {
   return false;
 }
 
-/** آخر مواقع السائقين. الذاكرة أحدث من Redis حتى لا يرجع موقع قديم. */
-export async function getDriverLocationsForNearest(): Promise<Array<{ driverId: string; lat: number; lng: number }>> {
-  const merged = new Map<string, { lat: number; lng: number }>();
+/** آخر موقع حديث فقط. نقاط Redis بلا وقت أو الأقدم من نافذة البث تُهمل حتى لا تُرسم أماكن سابقة. */
+export async function getDriverLocationsForNearest(): Promise<
+  Array<{ driverId: string; lat: number; lng: number; at: number }>
+> {
+  const now = Date.now();
+  const merged = new Map<string, { lat: number; lng: number; at: number }>();
+  const accept = (driverId: string, lat: number, lng: number, at: number) => {
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || !Number.isFinite(at)) return;
+    if (now - at > LIVE_LOCATION_MAX_AGE_MS) return;
+    const current = merged.get(driverId);
+    if (!current || at >= current.at) merged.set(driverId, { lat, lng, at });
+  };
   if (redisEnabled) {
     try {
       const raw = await redis.hgetall("drivers:locations");
       for (const [driverId, json] of Object.entries(raw)) {
         try {
-          const p = JSON.parse(json) as { lat: number; lng: number };
-          if (typeof p.lat === "number" && typeof p.lng === "number") {
-            merged.set(driverId, { lat: p.lat, lng: p.lng });
+          const p = JSON.parse(json) as { lat?: number; lng?: number; at?: number };
+          if (typeof p.lat === "number" && typeof p.lng === "number" && typeof p.at === "number") {
+            accept(driverId, p.lat, p.lng, p.at);
           }
         } catch {
           /* skip */
@@ -295,9 +321,9 @@ export async function getDriverLocationsForNearest(): Promise<Array<{ driverId: 
     }
   }
   for (const [id, loc] of memLocations) {
-    merged.set(id, { lat: loc.lat, lng: loc.lng });
+    accept(id, loc.lat, loc.lng, loc.at);
   }
-  const out: Array<{ driverId: string; lat: number; lng: number }> = [];
+  const out: Array<{ driverId: string; lat: number; lng: number; at: number }> = [];
   for (const [driverId, loc] of merged) {
     // eslint-disable-next-line no-await-in-loop
     if (await isDriverOnline(driverId)) {
@@ -363,7 +389,9 @@ export async function broadcastNewOrder(io: Server, order: Order) {
   io.to(ROOM_COORDINATORS).emit(socketEvents.NEW_ORDER, payload);
 
   if (order.broadcastTarget === OrderBroadcastTarget.ALL) {
-    io.to(orderBroadcastRoom(order)).emit(socketEvents.NEW_ORDER, payload);
+    for (const room of orderBroadcastRooms(order)) {
+      io.to(room).emit(socketEvents.NEW_ORDER, payload);
+    }
     return;
   }
 
@@ -769,9 +797,23 @@ export const initSocket = (io: Server) => {
         return;
       }
       memLocations.set(payload.driverId, { lat: payload.lat, lng: payload.lng, at: now });
-      await socketWrite(() => redis.hset("drivers:locations", payload.driverId, JSON.stringify(payload)));
-      const isBusy = await getDriverBusyState(payload.driverId);
-      io.to(ROOM_COORDINATORS).emit(socketEvents.DRIVER_LOCATION_UPDATED, { ...payload, isBusy });
+      const cachedBusy = memBusyState.get(payload.driverId)?.value;
+      io.to(ROOM_COORDINATORS).emit(socketEvents.DRIVER_LOCATION_UPDATED, {
+        driverId: payload.driverId,
+        lat: payload.lat,
+        lng: payload.lng,
+        accuracy,
+        at: now,
+        ...(typeof cachedBusy === "boolean" ? { isBusy: cachedBusy } : {})
+      });
+      void socketWrite(() =>
+        redis.hset(
+          "drivers:locations",
+          payload.driverId,
+          JSON.stringify({ lat: payload.lat, lng: payload.lng, accuracy, at: now })
+        )
+      );
+      void getDriverBusyState(payload.driverId);
     });
 
     socket.on("driver:offline", async (driverId: string) => {

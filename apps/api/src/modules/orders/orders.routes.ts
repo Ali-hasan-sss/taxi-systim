@@ -81,3 +81,9 @@ ordersRouter.patch(
   ordersController.cancelByDriver
 );
 ordersRouter.patch("/:orderId/complete", requireAuth, requireRole("DRIVER"), orderMutationRateLimit, ordersController.complete);
+ordersRouter.get(
+  "/:orderId/route",
+  requireAuth,
+  requireRole("COORDINATOR", "DRIVER", "ADMIN"),
+  ordersController.orderRoute
+);

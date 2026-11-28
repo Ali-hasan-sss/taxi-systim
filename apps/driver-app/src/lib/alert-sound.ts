@@ -1,4 +1,5 @@
 import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from "expo-audio";
+import { isAppSoundMuted } from "./sound-mute";
 
 let audioModeReady = false;
 const players = new Map<number, AudioPlayer>();
@@ -15,6 +16,7 @@ async function ensureAudioMode(): Promise<void> {
 
 /** تشغيل ملف صوتي مضمّن — بدون expo-av (يتجنب خطأ keep awake) */
 export async function playBundledAlertSound(source: number): Promise<void> {
+  if (isAppSoundMuted()) return;
   try {
     await ensureAudioMode();
     let player = players.get(source);

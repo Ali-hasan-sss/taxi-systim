@@ -1,19 +1,30 @@
 import { AppBrandMark, useBranding } from "@taxi/expo-branding";
 import { ThemeToggleRow, useTheme, useThemedStyles } from "@taxi/expo-theme";
 import Ionicons from "@expo/vector-icons/Ionicons";
+import * as Application from "expo-application";
 import Constants from "expo-constants";
 import { useRouter } from "expo-router";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Animated, Dimensions, Modal, Pressable, StyleSheet, Text, View } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Animated, Dimensions, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { stopDriverBackgroundLocation } from "../lib/background-location";
+import { exitDriverAppAndStopTracking } from "../lib/exit-app";
+import { feedback } from "../lib/feedback";
 import { shouldLoadExpoPushModule } from "../lib/push-environment";
 import { rtlText } from "../lib/rtl-text";
 import { clearDriverSession, getDriverSession } from "../lib/session";
 import { tryStartDriverWork } from "../lib/start-work";
 import { useDriverSocket } from "../driver-socket-context";
 import { useDriverStore } from "../store";
+import { DriverMuteButton } from "./DriverMuteButton";
 import { DriverNotificationsButton } from "./DriverNotificationsButton";
 import { GlassIconCircle } from "./GlassIconCircle";
+
+function resolveAppVersion(): string {
+  const native = Application.nativeApplicationVersion?.trim();
+  if (native) return native;
+  return Constants.expoConfig?.version?.trim() || "—";
+}
 
 function LogoPreparingPulse({ active, children }: { active: boolean; children: ReactNode }) {
   const glow = useRef(new Animated.Value(0)).current;
@@ -77,7 +88,7 @@ export function DriverAppHeader() {
   const insets = useSafeAreaInsets();
   const { theme } = useTheme();
   const { ready, appName, logoSource } = useBranding();
-  const { isOnline, setOnline, workBlocked } = useDriverStore();
+  const { isOnline, setOnline, setWorkPausedByUser, workBlocked } = useDriverStore();
   const { orderDraftActive } = useDriverSocket();
   const avatarAnchorRef = useRef<View>(null);
   const [userMenuAnchor, setUserMenuAnchor] = useState<{ top: number; left: number; width: number } | null>(
@@ -158,14 +169,18 @@ export function DriverAppHeader() {
       borderRadius: 14,
       borderWidth: 1,
       borderColor: t.colors.menuBorder,
-      paddingVertical: 12,
-      paddingHorizontal: 14,
       shadowColor: t.colors.shadow,
       shadowOffset: { width: 0, height: 8 },
       shadowOpacity: 0.35,
       shadowRadius: 16,
       elevation: 12,
-      zIndex: 10
+      zIndex: 10,
+      overflow: "hidden" as const
+    },
+    dropdownScroll: { flexGrow: 0 },
+    dropdownScrollContent: {
+      paddingVertical: 12,
+      paddingHorizontal: 14
     },
     dropdownTitle: {
       fontSize: 16,
@@ -228,6 +243,13 @@ export function DriverAppHeader() {
     }
   }));
 
+  const appVersion = useMemo(() => resolveAppVersion(), []);
+  const menuMaxHeight = useMemo(() => {
+    const winH = Dimensions.get("window").height;
+    const top = userMenuAnchor?.top ?? insets.top + 52;
+    return Math.max(180, winH - top - Math.max(insets.bottom, 12) - 12);
+  }, [userMenuAnchor?.top, insets.top, insets.bottom]);
+
   const refreshIdentity = useCallback(async () => {
     const s = await getDriverSession();
     if (s?.user) {
@@ -243,12 +265,28 @@ export function DriverAppHeader() {
   const logout = async () => {
     setUserMenuOpen(false);
     setUserMenuAnchor(null);
+    setOnline(false);
+    await stopDriverBackgroundLocation();
     if (shouldLoadExpoPushModule()) {
       const { unregisterDriverPushOnServer } = await import("../lib/expo-push");
       await unregisterDriverPushOnServer();
     }
     await clearDriverSession();
     router.replace("/login");
+  };
+
+  const requestExitApp = () => {
+    closeMenu();
+    feedback.confirmExitApp(() => {
+      void exitDriverAppAndStopTracking().then((result) => {
+        if (result === "tracking-stopped") {
+          feedback.info(
+            "تم إيقاف التتبع في الخلفية. أغلق التطبيق من مبدّل التطبيقات إن رغبت.",
+            "تم إيقاف التتبع"
+          );
+        }
+      });
+    });
   };
 
   const startWork = async () => {
@@ -317,6 +355,7 @@ export function DriverAppHeader() {
           </LogoPreparingPulse>
         </View>
         <View style={styles.topBarActions}>
+          <DriverMuteButton />
           <DriverNotificationsButton />
           <View ref={avatarAnchorRef} collapsable={false} style={styles.avatarAnchor}>
             <Pressable
@@ -347,108 +386,127 @@ export function DriverAppHeader() {
                   {
                     top: userMenuAnchor.top,
                     left: userMenuAnchor.left,
-                    width: userMenuAnchor.width
+                    width: userMenuAnchor.width,
+                    maxHeight: menuMaxHeight
                   }
                 ]}
               >
-                <Text style={styles.dropdownTitle} numberOfLines={1}>
-                  {name || "سائق"}
-                </Text>
-                <Text style={styles.dropdownSubtitle} numberOfLines={1}>
-                  {phoneDisplay}
-                </Text>
-                <Text style={styles.dropdownStatus}>
-                  الحالة: {workBlocked ? "موقوف بسبب المترتب" : isOnline ? "متصل" : "غير متصل"}
-                </Text>
-                <View style={styles.dropdownDivider} />
-                <Pressable
-                  style={[styles.dropdownRow, isOnline && styles.dropdownRowDisabled]}
-                  disabled={isOnline}
-                  onPress={() => {
-                    void startWork();
-                  }}
-                  accessibilityRole="button"
-                  accessibilityLabel="بدء العمل — متصل"
+                <ScrollView
+                  style={styles.dropdownScroll}
+                  contentContainerStyle={styles.dropdownScrollContent}
+                  nestedScrollEnabled
+                  keyboardShouldPersistTaps="handled"
+                  bounces={false}
+                  showsVerticalScrollIndicator
                 >
-                  <Text style={[styles.dropdownActionText, isOnline && styles.dropdownMutedText]}>بدء العمل</Text>
-                  <Ionicons
-                    name="play-circle-outline"
-                    size={22}
-                    color={isOnline ? theme.colors.menuTextMuted : theme.colors.success}
-                  />
-                </Pressable>
-                <Pressable
-                  style={[styles.dropdownRow, !isOnline && styles.dropdownRowDisabled]}
-                  disabled={!isOnline}
-                  onPress={() => {
-                    setOnline(false);
-                    closeMenu();
-                  }}
-                  accessibilityRole="button"
-                  accessibilityLabel="إيقاف العمل — غير متصل"
-                >
-                  <Text style={[styles.dropdownActionText, !isOnline && styles.dropdownMutedText]}>إيقاف العمل</Text>
-                  <Ionicons
-                    name="stop-circle-outline"
-                    size={22}
-                    color={!isOnline ? theme.colors.menuTextMuted : theme.colors.danger}
-                  />
-                </Pressable>
-                <View style={styles.dropdownDivider} />
-                <Pressable
-                  style={styles.dropdownRow}
-                  onPress={() => {
-                    closeMenu();
-                    router.push("/change-password");
-                  }}
-                  accessibilityRole="button"
-                  accessibilityLabel="تغيير كلمة المرور"
-                >
-                  <Text style={styles.dropdownActionText}>تغيير كلمة المرور</Text>
-                  <Ionicons name="key-outline" size={22} color={theme.colors.text} />
-                </Pressable>
-                <View style={styles.dropdownDivider} />
-                <Pressable
-                  style={styles.dropdownRow}
-                  onPress={() => {
-                    closeMenu();
-                    router.push("/(tabs)/archive");
-                  }}
-                  accessibilityRole="button"
-                  accessibilityLabel="الأرشيف"
-                >
-                  <Text style={styles.dropdownActionText}>الأرشيف</Text>
-                  <Ionicons name="archive-outline" size={22} color={theme.colors.text} />
-                </Pressable>
-                <View style={styles.dropdownDivider} />
-                <Pressable
-                  style={styles.dropdownRow}
-                  onPress={() => {
-                    closeMenu();
-                    router.push("/(tabs)/reports");
-                  }}
-                  accessibilityRole="button"
-                  accessibilityLabel="التقارير"
-                >
-                  <Text style={styles.dropdownActionText}>التقارير</Text>
-                  <Ionicons name="bar-chart-outline" size={22} color={theme.colors.text} />
-                </Pressable>
-                <View style={styles.dropdownDivider} />
-                <ThemeToggleRow inMenu />
-                <View style={styles.dropdownDivider} />
-                <Pressable
-                  style={styles.dropdownRow}
-                  onPress={() => void logout()}
-                  accessibilityRole="button"
-                  accessibilityLabel="تسجيل الخروج"
-                >
-                  <Text style={styles.dropdownLogoutText}>تسجيل الخروج</Text>
-                  <Ionicons name="log-out-outline" size={22} color={theme.colors.danger} />
-                </Pressable>
-                <View style={styles.dropdownDivider} />
-                <Text style={styles.dropdownVersion}>
-                  الإصدار {Constants.expoConfig?.version ?? "—"}
-                </Text>
+                  <Text style={styles.dropdownTitle} numberOfLines={1}>
+                    {name || "سائق"}
+                  </Text>
+                  <Text style={styles.dropdownSubtitle} numberOfLines={1}>
+                    {phoneDisplay}
+                  </Text>
+                  <Text style={styles.dropdownStatus}>
+                    الحالة: {workBlocked ? "موقوف بسبب المترتب" : isOnline ? "متصل" : "غير متصل"}
+                  </Text>
+                  <View style={styles.dropdownDivider} />
+                  <Pressable
+                    style={[styles.dropdownRow, isOnline && styles.dropdownRowDisabled]}
+                    disabled={isOnline}
+                    onPress={() => {
+                      void startWork();
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel="بدء العمل — متصل"
+                  >
+                    <Text style={[styles.dropdownActionText, isOnline && styles.dropdownMutedText]}>بدء العمل</Text>
+                    <Ionicons
+                      name="play-circle-outline"
+                      size={22}
+                      color={isOnline ? theme.colors.menuTextMuted : theme.colors.success}
+                    />
+                  </Pressable>
+                  <Pressable
+                    style={[styles.dropdownRow, !isOnline && styles.dropdownRowDisabled]}
+                    disabled={!isOnline}
+                    onPress={() => {
+                      setWorkPausedByUser(true);
+                      setOnline(false);
+                      closeMenu();
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel="إيقاف العمل — غير متصل"
+                  >
+                    <Text style={[styles.dropdownActionText, !isOnline && styles.dropdownMutedText]}>إيقاف العمل</Text>
+                    <Ionicons
+                      name="stop-circle-outline"
+                      size={22}
+                      color={!isOnline ? theme.colors.menuTextMuted : theme.colors.danger}
+                    />
+                  </Pressable>
+                  <View style={styles.dropdownDivider} />
+                  <Pressable
+                    style={styles.dropdownRow}
+                    onPress={() => {
+                      closeMenu();
+                      router.push("/change-password");
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel="تغيير كلمة المرور"
+                  >
+                    <Text style={styles.dropdownActionText}>تغيير كلمة المرور</Text>
+                    <Ionicons name="key-outline" size={22} color={theme.colors.text} />
+                  </Pressable>
+                  <View style={styles.dropdownDivider} />
+                  <Pressable
+                    style={styles.dropdownRow}
+                    onPress={() => {
+                      closeMenu();
+                      router.push("/(tabs)/archive");
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel="الأرشيف"
+                  >
+                    <Text style={styles.dropdownActionText}>الأرشيف</Text>
+                    <Ionicons name="archive-outline" size={22} color={theme.colors.text} />
+                  </Pressable>
+                  <View style={styles.dropdownDivider} />
+                  <Pressable
+                    style={styles.dropdownRow}
+                    onPress={() => {
+                      closeMenu();
+                      router.push("/(tabs)/reports");
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel="التقارير"
+                  >
+                    <Text style={styles.dropdownActionText}>التقارير</Text>
+                    <Ionicons name="bar-chart-outline" size={22} color={theme.colors.text} />
+                  </Pressable>
+                  <View style={styles.dropdownDivider} />
+                  <ThemeToggleRow inMenu />
+                  <View style={styles.dropdownDivider} />
+                  <Pressable
+                    style={styles.dropdownRow}
+                    onPress={requestExitApp}
+                    accessibilityRole="button"
+                    accessibilityLabel="خروج من التطبيق وإنهاء التتبع"
+                  >
+                    <Text style={styles.dropdownLogoutText}>خروج وإنهاء التتبع</Text>
+                    <Ionicons name="exit-outline" size={22} color={theme.colors.danger} />
+                  </Pressable>
+                  <View style={styles.dropdownDivider} />
+                  <Pressable
+                    style={styles.dropdownRow}
+                    onPress={() => void logout()}
+                    accessibilityRole="button"
+                    accessibilityLabel="تسجيل الخروج"
+                  >
+                    <Text style={styles.dropdownLogoutText}>تسجيل الخروج</Text>
+                    <Ionicons name="log-out-outline" size={22} color={theme.colors.danger} />
+                  </Pressable>
+                  <View style={styles.dropdownDivider} />
+                  <Text style={styles.dropdownVersion}>الإصدار {appVersion}</Text>
+                </ScrollView>
               </View>
             ) : null}
           </View>

@@ -51,7 +51,7 @@ export function setupDriverOrderPushHandlers(): () => void {
     if (type === "NEW_ORDER") {
       if (AppState.currentState !== "active") {
         useDriverStore.getState().incrementRoomPendingCount();
-        void playDriverOrderPushSound(type);
+        if (!useDriverStore.getState().hasActiveOrder) void playDriverOrderPushSound(type);
       }
       return;
     }

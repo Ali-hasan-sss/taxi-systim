@@ -5,7 +5,13 @@ import { socketEvents } from "@taxi/config";
 import { nativeAppSocketAuth } from "@taxi/expo-api-base";
 import { router } from "expo-router";
 import { io, type Socket } from "socket.io-client";
-import { fetchDriverProfile, getSocketOrigin } from "./lib/api";
+import { fetchDriverOrderRoom, fetchDriverProfile, getSocketOrigin } from "./lib/api";
+import {
+  setDriverBackgroundLocationEmitter,
+  startDriverBackgroundLocation,
+  stopDriverBackgroundLocation
+} from "./lib/background-location";
+import { registerDriverExitHelpers } from "./lib/exit-app";
 import { gpsFixFromLocation, readGpsFix, type GpsFix } from "./lib/gps-fix";
 import { noteTripMovement } from "./lib/trip-odometer";
 import { getDriverLocationAccessState, isDriverLocationReady } from "./lib/location-access";
@@ -32,7 +38,7 @@ const DriverSocketContext = createContext<DriverSocketContextValue>({
 });
 
 /** فاصل بث موقع GPS. أقصر من السابق حتى تبقى الخريطة قريبة من مكان السائق. */
-export const DRIVER_LOCATION_BROADCAST_INTERVAL_MS = 10_000;
+export const DRIVER_LOCATION_BROADCAST_INTERVAL_MS = 2_000;
 
 export function DriverSocketProvider({ children }: { children: ReactNode }) {
   const [socket, setSocket] = useState<Socket | null>(null);
@@ -50,6 +56,11 @@ export function DriverSocketProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let cancelled = false;
     let sock: Socket | null = null;
+
+    registerDriverExitHelpers({
+      getSocket: () => sock,
+      getDriverId: () => myDriverIdRef.current
+    });
 
     void (async () => {
       const session = await getDriverSession();
@@ -104,6 +115,7 @@ export function DriverSocketProvider({ children }: { children: ReactNode }) {
 
     return () => {
       cancelled = true;
+      registerDriverExitHelpers(null);
       sock?.removeAllListeners();
       sock?.disconnect();
       setSocket(null);
@@ -139,6 +151,7 @@ export function DriverSocketProvider({ children }: { children: ReactNode }) {
       if (!p?.orderId) return;
       if (p.driverId) return;
       if (p.status && p.status !== "PENDING") return;
+      if (useDriverStore.getState().hasActiveOrder) return;
       if (AppState.currentState === "active") {
         void playNewPendingOrderSound();
       }
@@ -232,7 +245,7 @@ export function DriverSocketProvider({ children }: { children: ReactNode }) {
     const emitLoc = (fix: GpsFix, at = Date.now()) => {
       const orderId = useDriverStore.getState().telegramTripOrderId;
       if (orderId) void noteTripMovement(orderId, fix.lat, fix.lng, at);
-      if (!socket.connected) return;
+      if (!socket.connected) socket.connect();
       socket.emit("driver:location", {
         driverId: myDriverId,
         lat: fix.lat,
@@ -250,19 +263,26 @@ export function DriverSocketProvider({ children }: { children: ReactNode }) {
       void tryEmitCurrent();
     };
 
+    setDriverBackgroundLocationEmitter(emitLoc);
+    socket.on("connect", onSocketConnect);
+    if (socket.connected) void tryEmitCurrent();
+
     void (async () => {
+      const background = await startDriverBackgroundLocation(tripTracking);
+      if (cancelled) {
+        void stopDriverBackgroundLocation();
+        return;
+      }
+      if (background) return;
+
       const { status } = await Location.requestForegroundPermissionsAsync();
       if (status !== Location.PermissionStatus.GRANTED || cancelled) return;
-
-      socket.on("connect", onSocketConnect);
-
-      if (socket.connected) void tryEmitCurrent();
 
       sub = await Location.watchPositionAsync(
         {
           accuracy: Location.Accuracy.BestForNavigation,
-          distanceInterval: tripTracking ? 8 : 20,
-          timeInterval: tripTracking ? 3_000 : DRIVER_LOCATION_BROADCAST_INTERVAL_MS
+          distanceInterval: tripTracking ? 5 : 8,
+          timeInterval: 2_000
         },
         (loc) => {
           const fix = gpsFixFromLocation(loc);
@@ -273,10 +293,36 @@ export function DriverSocketProvider({ children }: { children: ReactNode }) {
 
     return () => {
       cancelled = true;
+      setDriverBackgroundLocationEmitter(null);
       socket.off("connect", onSocketConnect);
+      void stopDriverBackgroundLocation();
       void sub?.remove();
     };
   }, [isOnline, myDriverId, socket, tripTracking]);
+
+  useEffect(() => {
+    if (!isOnline) {
+      useDriverStore.getState().setHasActiveOrder(false);
+      return;
+    }
+    const revision = useDriverStore.getState().activeOrderRevision;
+    let cancelled = false;
+    void (async () => {
+      const session = await getDriverSession();
+      if (!session?.accessToken || cancelled) return;
+      try {
+        const room = await fetchDriverOrderRoom(session.accessToken);
+        if (cancelled) return;
+        if (useDriverStore.getState().activeOrderRevision !== revision) return;
+        useDriverStore.getState().setHasActiveOrder(room.inProgress != null);
+      } catch {
+        /* شاشة الطلبات تحدّث الحالة عند التحميل */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOnline]);
 
   useEffect(() => {
     if (!isOnline) return;
@@ -300,6 +346,9 @@ export function DriverSocketProvider({ children }: { children: ReactNode }) {
     const sub = AppState.addEventListener("change", (state) => {
       if (state === "active") {
         void enforceLocationRequirement();
+      }
+      if ((state === "active" || state === "background") && isOnlineRef.current && socket && !socket.connected) {
+        socket.connect();
       }
     });
 

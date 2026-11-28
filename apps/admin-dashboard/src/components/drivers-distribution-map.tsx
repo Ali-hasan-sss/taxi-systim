@@ -205,7 +205,10 @@ export default function DriversDistributionMap(props: {
     markersLayerRef.current = L.layerGroup().addTo(map);
 
     L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+      updateWhenIdle: false,
+      updateWhenZooming: false,
+      keepBuffer: 0
     }).addTo(map);
 
     L.control.zoom({ position: "topleft" }).addTo(map);

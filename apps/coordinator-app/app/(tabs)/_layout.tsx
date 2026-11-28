@@ -200,6 +200,7 @@ export default function TabsLayout() {
       <Tabs.Screen name="web-inquiries" options={{ href: null }} />
       <Tabs.Screen name="customers" options={{ href: null }} />
       <Tabs.Screen name="reports" options={{ href: null }} />
+      <Tabs.Screen name="drivers-distribution" options={{ href: null, title: "توزع السائقين" }} />
     </Tabs>
     <CoordinatorAppHeader />
     <CoordinatorCreateOrderModal

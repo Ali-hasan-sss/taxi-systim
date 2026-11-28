@@ -15,6 +15,7 @@ import {
 import { ensurePushRegistrationForDriver } from "../src/lib/expo-push";
 import { rtlText } from "../src/lib/rtl-text";
 import { getDriverSession } from "../src/lib/session";
+import { tryStartDriverWork } from "../src/lib/start-work";
 import { useDriverStore } from "../src/store";
 
 const initialState: DriverLocationAccessState = {
@@ -169,7 +170,7 @@ export default function DriverLocationAccessScreen() {
           mode === "request" ? await requestDriverLocationAccess() : await getDriverLocationAccessState();
 
         if (isDriverLocationReady(nextState)) {
-          setOnline(true);
+          await tryStartDriverWork({ silent: true });
           void ensurePushRegistrationForDriver(session.accessToken);
           router.replace("/(tabs)");
           return;
@@ -212,7 +213,7 @@ export default function DriverLocationAccessScreen() {
             </View>
             <Text style={styles.title}>تفعيل الموقع مطلوب</Text>
             <Text style={styles.subtitle}>
-              لا يمكن الدخول إلى شاشات كابتن برو قبل منح صلاحية الموقع وتفعيل خدمة تحديد الموقع على الجهاز.
+              لا يمكن الدخول إلى شاشات كابتن برو قبل منح صلاحية الموقع وتفعيل خدمة تحديد الموقع على الجهاز. أثناء العمل يبقى التطبيق في الخلفية ويظهر إشعار لتتبع الموقع حتى تغلقه.
             </Text>
 
             <View style={styles.statusBox}>

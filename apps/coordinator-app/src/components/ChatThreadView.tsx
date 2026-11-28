@@ -620,6 +620,7 @@ export function ChatThreadView({
       setArchiving(true);
       void archiveChatRoom(roomId)
         .then(() => {
+          markChatRoomRead(roomId);
           feedback.success("تمت أرشفة المحادثة.");
           onBack?.();
         })

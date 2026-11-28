@@ -2,9 +2,13 @@ import { driverOrderStatusPill, useTheme, useThemedStyles } from "@taxi/expo-the
 import Ionicons from "@expo/vector-icons/Ionicons";
 import * as Linking from "expo-linking";
 import type { ReactNode } from "react";
+import { useCallback, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { DriverOrderRow } from "../lib/api";
+import { driverGetOrderRoute } from "../lib/api";
+import { getDriverSession } from "../lib/session";
 import { rtlText } from "../lib/rtl-text";
+import { TripRouteModal } from "./TripRouteModal";
 
 function normalizeDialNumber(raw: string): string {
   return raw.replace(/[\s\-–—().]/g, "").trim();
@@ -131,10 +135,25 @@ export function DriverOrderCard({
   revealCustomerPhone?: boolean;
 }) {
   const { theme } = useTheme();
+  const [routeModalOpen, setRouteModalOpen] = useState(false);
   const contactVisible = revealCustomerPhone && showCustomerContact(item.status, variant);
   const displayPhone = resolveCustomerPhone(item);
   const showPhoneBlock = contactVisible && displayPhone != null;
   const pillColors = driverOrderStatusPill(mapStatusForPill(item.status), theme);
+  const isCompleted = (typeof item.status === "string" ? item.status.trim().toUpperCase() : "") === "COMPLETED";
+
+  const loadTripRoute = useCallback(async () => {
+    const session = await getDriverSession();
+    if (!session?.accessToken) throw new Error("انتهت الجلسة. سجّل الدخول مجددًا.");
+    const route = await driverGetOrderRoute(session.accessToken, item.id);
+    return {
+      pickupAddress: route.pickupAddress,
+      dropoffAddress: route.dropoffAddress,
+      driverName: route.driverName,
+      tripDistanceMeters: route.tripDistanceMeters,
+      points: route.points
+    };
+  }, [item.id]);
 
   const styles = useThemedStyles((t) => ({
     card: {
@@ -300,6 +319,28 @@ export function DriverOrderCard({
       ...rtlText,
       textAlign: "right" as const
     },
+    routeBtn: {
+      flexDirection: "row-reverse" as const,
+      alignItems: "center" as const,
+      gap: 8,
+      alignSelf: "flex-end" as const,
+      backgroundColor: t.colors.buttonSecondaryBg,
+      borderWidth: 1,
+      borderColor: t.colors.borderStrong,
+      borderRadius: 10,
+      paddingVertical: 8,
+      paddingHorizontal: 12,
+      marginBottom: 10
+    },
+    routeBtnText: {
+      color: t.colors.buttonSecondaryText,
+      fontWeight: "800" as const,
+      fontSize: 13,
+      ...rtlText
+    },
+    routeBtnPressed: {
+      opacity: 0.88
+    },
     date: {
       color: t.colors.textMuted,
       fontSize: 12,
@@ -402,7 +443,9 @@ export function DriverOrderCard({
           {STATUS_AR[item.status] ?? item.status}
         </Text>
         <Text style={styles.badge}>{BROADCAST_AR[item.broadcastTarget] ?? item.broadcastTarget}</Text>
-        <Text style={styles.badge}>{item.vehicleCondition === "OLD" ? "قديمة" : "جديدة"}</Text>
+        <Text style={styles.badge}>
+          {item.vehicleCondition === "OLD" ? "قديمة" : item.vehicleCondition === "ANY" ? "غير مهم" : "جديدة"}
+        </Text>
         <Text style={styles.badge}>
           سيارة: {VEHICLE_REQ_AR[item.vehicleRequirement ?? "ANY"] ?? (item.vehicleRequirement ?? "ANY")}
         </Text>
@@ -439,6 +482,17 @@ export function DriverOrderCard({
       {item.notes?.trim() ? (
         <Text style={styles.notes}>ملاحظات: {item.notes.trim()}</Text>
       ) : null}
+      {isCompleted ? (
+        <Pressable
+          onPress={() => setRouteModalOpen(true)}
+          style={({ pressed }) => [styles.routeBtn, pressed && styles.routeBtnPressed]}
+          accessibilityRole="button"
+          accessibilityLabel="عرض مسار الرحلة"
+        >
+          <Ionicons name="map-outline" size={16} color={theme.colors.buttonSecondaryText} />
+          <Text style={styles.routeBtnText}>عرض مسار الرحلة</Text>
+        </Pressable>
+      ) : null}
       <View style={styles.row}>
         <Text style={styles.amount}>المبلغ: {formatAmount(item.amount)}</Text>
         <Text style={styles.date}>{formatWhen(item.createdAt)}</Text>
@@ -449,6 +503,13 @@ export function DriverOrderCard({
         السائق: {item.driver?.user?.fullName?.trim() ? item.driver.user.fullName : "لم يُعيَّن بعد"}
       </Text>
       {footer}
+
+      <TripRouteModal
+        open={routeModalOpen}
+        onClose={() => setRouteModalOpen(false)}
+        summaryTitle={`${item.pickupAddress} ← ${item.dropoffAddress}`}
+        loadRoute={loadTripRoute}
+      />
     </View>
   );
 }

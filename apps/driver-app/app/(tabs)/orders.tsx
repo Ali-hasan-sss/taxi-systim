@@ -88,6 +88,7 @@ export default function DriverOrdersTab() {
   const workBlockMessage = useDriverStore((s) => s.workBlockMessage);
   const setRoomPendingCount = useDriverStore((s) => s.setRoomPendingCount);
   const setTelegramTripOrderId = useDriverStore((s) => s.setTelegramTripOrderId);
+  const setHasActiveOrder = useDriverStore((s) => s.setHasActiveOrder);
   const isOnlineRef = useRef(isOnline);
   isOnlineRef.current = isOnline;
 
@@ -165,6 +166,11 @@ export default function DriverOrdersTab() {
     const tracking = inProgress?.status === "STARTED" ? inProgress.id : null;
     setTelegramTripOrderId(tracking);
   }, [inProgress?.id, inProgress?.status, setTelegramTripOrderId]);
+
+  useEffect(() => {
+    if (loading && !inProgress) return;
+    setHasActiveOrder(inProgress != null);
+  }, [inProgress, loading, setHasActiveOrder]);
 
   const loadRoom = useCallback(async (isPull = false) => {
     const session = await getDriverSession();
@@ -394,7 +400,7 @@ export default function DriverOrdersTab() {
         placeName
       );
       setInProgress(row);
-      feedback.success("تم إبلاغ المنسق بوصولك إلى موقع الزبون.");
+      feedback.toast("تم إبلاغ المنسق بوصولك إلى موقع الزبون.", "تم الإبلاغ");
     } catch (e) {
       const msg = e instanceof Error ? e.message : "تعذر إبلاغ المنسق بالوصول";
       setError(msg);
@@ -484,15 +490,14 @@ export default function DriverOrdersTab() {
       setInProgress(null);
       if (row.source === "TELEGRAM" || row.distanceFare) {
         const km =
-          row.tripDistanceMeters != null ? (row.tripDistanceMeters / 1000).toFixed(2) : null;
+          row.tripDistanceMeters != null && Number.isFinite(row.tripDistanceMeters)
+            ? `${(row.tripDistanceMeters / 1000).toFixed(2)} كم`
+            : null;
         const fare = Number(row.amount);
         const fareText = Number.isFinite(fare)
           ? `${new Intl.NumberFormat("ar-SY", { maximumFractionDigits: 0 }).format(fare)} ل.س`
           : `${row.amount} ل.س`;
-        feedback.success(
-          km ? `مسافة الرحلة ${km} كم\nأجرة الرحلة ${fareText}` : `أجرة الرحلة ${fareText}`,
-          "أجرة الرحلة"
-        );
+        feedback.tripFareSummary({ distanceKm: km, fareText });
       }
       await loadRoom(false);
     } catch (e) {

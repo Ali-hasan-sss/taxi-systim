@@ -182,7 +182,7 @@ export default function WebInquiriesTab() {
     setBusyId(publishTarget.id);
     try {
       await publishWebInquiry(session.accessToken, publishTarget.id, { amount: parsed, broadcastTarget: "ALL" });
-      feedback.success("تم إرسال الطلب إلى غرفة السائقين.");
+      feedback.toast("تم إرسال الطلب إلى غرفة السائقين.", "تم البث");
       setPublishTarget(null);
       setAmount("");
       await load("refresh");

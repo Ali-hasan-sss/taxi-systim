@@ -24,6 +24,7 @@ export interface AdminLoginResponse {
 
 export type VehicleKind = "PUBLIC" | "PRIVATE" | "VIP";
 export type VehicleCondition = "NEW" | "OLD";
+export type OrderVehicleCondition = "ANY" | "NEW" | "OLD";
 
 export interface EmployeeDriverProfile {
   id?: string;
@@ -495,7 +496,7 @@ export interface AdminOrderRoomRow {
   status: string;
   broadcastTarget: string;
   vehicleRequirement?: string;
-  vehicleCondition?: VehicleCondition;
+  vehicleCondition?: OrderVehicleCondition;
   source?: string;
   driversNotifiedAt?: string | null;
   notes?: string | null;
@@ -595,6 +596,8 @@ export interface AdminLiveDriver {
   driverId: string;
   lat: number | null;
   lng: number | null;
+  /** وقت آخر موقع مقبول بالميلي ثانية. المواقع الأقدم لا تُرسم. */
+  locationAt?: number | null;
   fullName: string;
   phone: string | null;
   isBusy: boolean;
@@ -1437,7 +1440,11 @@ export const api = {
     if (typeof opts?.offset === "number") params.set("offset", String(opts.offset));
     if (opts?.includeInactive) params.set("includeInactive", "true");
 
-    const res = await authorizedFetch(`/drivers/live?${params.toString()}`, { method: "GET", cache: "no-store" }, accessToken);
+    const res = await authorizedFetch(
+      `/drivers/live?${params.toString()}`,
+      { method: "GET", cache: "no-store", headers: { Pragma: "no-cache" } },
+      accessToken
+    );
     if (!res.ok) throw new Error(await parseErrorMessage(res, "فشل تحميل مواقع السائقين"));
     const data = (await res.json()) as Partial<AdminLiveDriversResponse>;
     return {
@@ -1463,6 +1470,7 @@ export const api = {
       notes?: string;
       broadcastTarget?: OrderBroadcastTarget;
       vehicleRequirement?: OrderVehicleRequirement;
+      vehicleCondition?: OrderVehicleCondition;
       assignToDriverId?: string;
     }
   ) {
@@ -1473,7 +1481,8 @@ export const api = {
         body: JSON.stringify({
           ...payload,
           broadcastTarget: payload.broadcastTarget ?? "ALL",
-          vehicleRequirement: payload.vehicleRequirement ?? "ANY"
+          vehicleRequirement: payload.vehicleRequirement ?? "ANY",
+          vehicleCondition: payload.vehicleCondition ?? "ANY"
         })
       },
       accessToken

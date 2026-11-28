@@ -26,13 +26,21 @@ export function driverMatchesOrderVehicle(
   return expected != null && driverVehicleKind === expected;
 }
 
+/** طلب بلا حالة محددة يصل لكل السائقين مهما كانت سياراتهم جديدة أو قديمة */
+export function orderConditionTargetsAll(
+  condition?: VehicleCondition | null
+): condition is null | undefined | typeof VehicleCondition.ANY {
+  return condition == null || condition === VehicleCondition.ANY;
+}
+
 export function driverMatchesOrderAudience(
   order: { vehicleRequirement: OrderVehicleRequirement; vehicleCondition?: VehicleCondition | null },
   driver: { vehicleKind: VehicleKind | null; vehicleCondition?: VehicleCondition | null }
 ): boolean {
-  const orderCondition = order.vehicleCondition ?? VehicleCondition.NEW;
-  const driverCondition = driver.vehicleCondition ?? VehicleCondition.NEW;
-  if (orderCondition !== driverCondition) return false;
+  if (!orderConditionTargetsAll(order.vehicleCondition)) {
+    const driverCondition = driver.vehicleCondition === VehicleCondition.OLD ? VehicleCondition.OLD : VehicleCondition.NEW;
+    if (order.vehicleCondition !== driverCondition) return false;
+  }
   return driverMatchesOrderVehicle(order.vehicleRequirement, driver.vehicleKind);
 }
 
@@ -40,8 +48,10 @@ export function driverWhereMatchesOrderAudience(order: {
   vehicleRequirement: OrderVehicleRequirement;
   vehicleCondition?: VehicleCondition | null;
 }): Prisma.DriverWhereInput {
+  const vehicle = driverWhereMatchesOrderVehicle(order.vehicleRequirement);
+  if (orderConditionTargetsAll(order.vehicleCondition)) return vehicle;
   return {
-    vehicleCondition: order.vehicleCondition ?? VehicleCondition.NEW,
-    ...driverWhereMatchesOrderVehicle(order.vehicleRequirement)
+    vehicleCondition: order.vehicleCondition,
+    ...vehicle
   };
 }

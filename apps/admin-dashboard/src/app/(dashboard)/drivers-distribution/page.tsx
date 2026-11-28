@@ -84,19 +84,26 @@ function vehicleRequirementLabel(requirement?: string | null): string {
 }
 
 function orderMatchesDriver(order: AdminOrderRoomRow, driver: AdminLiveDriver): boolean {
-  const orderCondition = order.vehicleCondition === "OLD" ? "OLD" : "NEW";
-  const driverCondition = driver.vehicleCondition === "OLD" ? "OLD" : "NEW";
-  if (orderCondition !== driverCondition) return false;
+  const orderCondition = order.vehicleCondition ?? "ANY";
+  if (orderCondition !== "ANY") {
+    const driverCondition = driver.vehicleCondition === "OLD" ? "OLD" : "NEW";
+    if (orderCondition !== driverCondition) return false;
+  }
   const requirement = order.vehicleRequirement ?? "ANY";
   if (requirement === "ANY") return true;
   if (!driver.vehicleKind) return false;
   return driver.vehicleKind === requirement;
 }
 
+function vehicleConditionLabel(condition?: string | null): string {
+  if (condition === "OLD") return "قديمة";
+  if (condition === "NEW") return "جديدة";
+  return "غير مهم";
+}
+
 export default function DriversDistributionPage() {
   const router = useRouter();
   const [accessToken, setAccessToken] = useState<string | null>(null);
-  const [socketRegisterId, setSocketRegisterId] = useState("admin-dashboard");
   const [drivers, setDrivers] = useState<AdminLiveDriver[]>([]);
   const [summary, setSummary] = useState<LiveDriverSummary>(EMPTY_SUMMARY);
   const [loading, setLoading] = useState(true);
@@ -143,7 +150,6 @@ export default function DriversDistributionPage() {
       const parsed = JSON.parse(raw) as SessionSnapshot;
       if (!parsed.accessToken) throw new Error("SESSION_EXPIRED");
       setAccessToken(parsed.accessToken);
-      setSocketRegisterId(parsed.user?.id ?? "admin-dashboard");
     } catch {
       api.clearSession();
       router.replace("/login");
@@ -179,7 +185,18 @@ export default function DriversDistributionPage() {
           includeInactive
         });
 
-        setDrivers(page.drivers);
+        setDrivers((current) => {
+          const previousById = new Map(current.map((driver) => [driver.driverId, driver]));
+          return page.drivers.map((driver) => {
+            const previous = previousById.get(driver.driverId);
+            const previousAt = previous?.locationAt ?? 0;
+            const nextAt = driver.locationAt ?? 0;
+            if (previous && previousAt > nextAt && typeof previous.lat === "number" && typeof previous.lng === "number") {
+              return { ...driver, lat: previous.lat, lng: previous.lng, locationAt: previous.locationAt };
+            }
+            return driver;
+          });
+        });
         setSummary(page.summary);
         setSelectedDriverId((current) =>
           current && page.drivers.some((driver) => driver.driverId === current) ? current : null
@@ -209,6 +226,15 @@ export default function DriversDistributionPage() {
     void loadDrivers("initial");
   }, [accessToken, loadDrivers]);
 
+  // احتياطي للتتبع المباشر حتى لو انقطع الـ socket مؤقتًا
+  useEffect(() => {
+    if (!accessToken || !liveTracking) return;
+    const timer = window.setInterval(() => {
+      void loadDrivers("refresh");
+    }, 8000);
+    return () => window.clearInterval(timer);
+  }, [accessToken, liveTracking, loadDrivers]);
+
   useEffect(() => {
     if (!modalDriver) return;
     const current = drivers.find((driver) => driver.driverId === modalDriver.driverId);
@@ -230,7 +256,8 @@ export default function DriversDistributionPage() {
 
     const onConnect = () => {
       setSocketStatus("connected");
-      socket.emit("coordinator:register", socketRegisterId);
+      // غرفة المنسقين تستقبل DRIVER_LOCATION_UPDATED؛ admin:register لا يفصل الاتصال
+      socket.emit("admin:register");
     };
 
     const onDisconnect = (reason: string) => {
@@ -244,16 +271,24 @@ export default function DriversDistributionPage() {
     const onReconnectAttempt = () => setSocketStatus("connecting");
     const onReconnectFailed = () => setSocketStatus("disconnected");
 
-    const onDriverLocationUpdated = (payload: { driverId?: string; lat?: number; lng?: number; isBusy?: boolean }) => {
+    const onDriverLocationUpdated = (payload: {
+      driverId?: string;
+      lat?: number;
+      lng?: number;
+      at?: number;
+      isBusy?: boolean;
+    }) => {
       if (typeof payload.driverId !== "string" || !payload.driverId) return;
 
       let found = false;
       let mapCountDelta = 0;
+      const locationAt = typeof payload.at === "number" && Number.isFinite(payload.at) ? payload.at : Date.now();
 
       setDrivers((current) =>
         current.map((driver) => {
           if (driver.driverId !== payload.driverId) return driver;
           found = true;
+          if ((driver.locationAt ?? 0) > locationAt) return driver;
 
           const nextLat =
             typeof payload.lat === "number" && Number.isFinite(payload.lat) && Math.abs(payload.lat) <= 90 ? payload.lat : driver.lat;
@@ -269,6 +304,7 @@ export default function DriversDistributionPage() {
             ...driver,
             lat: nextLat,
             lng: nextLng,
+            locationAt,
             isOnline: true,
             isBusy: busy,
             status: busy ? "busy" : "online"
@@ -308,7 +344,7 @@ export default function DriversDistributionPage() {
       socket.off("DRIVER_OFFLINE", refreshOnPresenceChange);
       socket.disconnect();
     };
-  }, [accessToken, liveTracking, loadDrivers, socketRegisterId]);
+  }, [accessToken, liveTracking, loadDrivers]);
 
   const selectedDriver = useMemo(
     () => drivers.find((driver) => driver.driverId === selectedDriverId) ?? null,
@@ -900,10 +936,10 @@ export default function DriversDistributionPage() {
                           </p>
                           <div className={styles.pendingItemMeta}>
                             <span>المنسق: {order.coordinatorName}</span>
-                            <span>السيارة: {vehicleRequirementLabel(order.vehicleRequirement)}</span>
+                            <span>السيارة: {vehicleRequirementLabel(order.vehicleRequirement)} · {vehicleConditionLabel(order.vehicleCondition)}</span>
                           </div>
                           {!compatible ? (
-                            <span className={styles.pendingItemWarning}>لا يطابق نوع سيارة السائق</span>
+                            <span className={styles.pendingItemWarning}>لا يطابق حالة السيارة أو نوعها</span>
                           ) : null}
                         </button>
                       );

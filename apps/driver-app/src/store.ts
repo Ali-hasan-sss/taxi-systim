@@ -28,10 +28,20 @@ export type DriverAppNotification = {
 interface DriverState {
   isOnline: boolean;
   setOnline: (v: boolean) => void;
+  /**
+   * أوقف العمل يدويًا من القائمة — لا نستأنف تلقائيًا حتى يضغط «بدء العمل».
+   * الخروج من التطبيق لا يضع هذا العلم، فيُستأنف العمل عند إعادة الفتح إن لم يكن موقوفًا من السيرفر.
+   */
+  workPausedByUser: boolean;
+  setWorkPausedByUser: (v: boolean) => void;
   workBlocked: boolean;
   workBlockMessage: string | null;
   setWorkBlocked: (blocked: boolean, message?: string | null) => void;
   applyDebtWorkState: (stats: { workBlocked?: boolean; workBlockMessage?: string | null }) => void;
+  /** السائق مستلم لطلب حالياً — لا تُشغَّل أصوات غرفة الطلبات */
+  hasActiveOrder: boolean;
+  activeOrderRevision: number;
+  setHasActiveOrder: (active: boolean) => void;
   /** تتبع موقع أدق أثناء رحلة تيليغرام بعد استلام الزبون */
   telegramTripTracking: boolean;
   telegramTripOrderId: string | null;
@@ -84,6 +94,8 @@ function pruneHandledChatMessageIds(handled: Record<string, true>): Record<strin
 export const useDriverStore = create<DriverState>((set, get) => ({
   isOnline: false,
   setOnline: (v) => set({ isOnline: v }),
+  workPausedByUser: false,
+  setWorkPausedByUser: (v) => set({ workPausedByUser: v }),
   workBlocked: false,
   workBlockMessage: null,
   setWorkBlocked: (blocked, message) =>
@@ -96,6 +108,14 @@ export const useDriverStore = create<DriverState>((set, get) => ({
       workBlocked: Boolean(stats.workBlocked),
       workBlockMessage: stats.workBlocked ? (stats.workBlockMessage ?? get().workBlockMessage) : null
     }),
+  hasActiveOrder: false,
+  activeOrderRevision: 0,
+  setHasActiveOrder: (active) =>
+    set((s) =>
+      s.hasActiveOrder === active
+        ? s
+        : { hasActiveOrder: active, activeOrderRevision: s.activeOrderRevision + 1 }
+    ),
   telegramTripTracking: false,
   telegramTripOrderId: null,
   setTelegramTripOrderId: (orderId) =>

@@ -27,15 +27,22 @@ export function orderToSocketPayload(order: {
   vehicleRequirement: OrderVehicleRequirement;
   vehicleCondition?: VehicleCondition | null;
   source?: OrderSource;
+  distanceFare?: boolean;
+  tripDistanceMeters?: number | null;
   driversNotifiedAt?: Date | null;
   notes: string | null;
   createdAt: Date;
+  driverName?: string | null;
+  driver?: { user?: { fullName?: string | null } | null } | null;
 }) {
+  const driverName =
+    order.driverName?.trim() || order.driver?.user?.fullName?.trim() || null;
   return {
     orderId: order.id,
     coordinatorId: order.coordinatorId,
     coordinatorName: resolveCoordinatorName(order),
     driverId: order.driverId,
+    driverName,
     customerName: order.customerName,
     customerPhone: order.customerPhone,
     pickupAddress: order.pickupAddress,
@@ -46,8 +53,13 @@ export function orderToSocketPayload(order: {
     status: order.status,
     broadcastTarget: order.broadcastTarget,
     vehicleRequirement: order.vehicleRequirement,
-    vehicleCondition: order.vehicleCondition ?? "NEW",
+    vehicleCondition: order.vehicleCondition ?? "ANY",
     source: order.source,
+    distanceFare: order.distanceFare === true,
+    tripDistanceMeters:
+      order.tripDistanceMeters != null && Number.isFinite(order.tripDistanceMeters)
+        ? order.tripDistanceMeters
+        : null,
     driversNotifiedAt: order.driversNotifiedAt?.toISOString() ?? null,
     notes: order.notes,
     createdAt: order.createdAt.toISOString()

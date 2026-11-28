@@ -43,10 +43,11 @@ enum OrderVehicleRequirement {
   VIP
 }
 
-/** حالة السيارة: جديدة أو قديمة */
+/** حالة السيارة: جديدة أو قديمة. ANY للطلب فقط ويعني غير مهم */
 enum VehicleCondition {
   NEW
   OLD
+  ANY
 }
 
 enum OrderSource {
@@ -247,8 +248,8 @@ model Order {
   dropoffLng       Float?
   notes            String?
   vehicleRequirement OrderVehicleRequirement @default(ANY)
-  /** جديدة افتراضيًا حتى تبقى الطلبات الحالية ظاهرة لسائقي السيارات الجديدة */
-  vehicleCondition VehicleCondition @default(NEW)
+  /** غير مهم افتراضيًا: الطلب يصل لسائقي السيارات الجديدة والقديمة */
+  vehicleCondition VehicleCondition @default(ANY)
   source           OrderSource    @default(APP)
   /** محادثة تيليغرام التي أُنشئ منها الطلب، لإرسال التحديثات للزبون */
   telegramChatId   String?

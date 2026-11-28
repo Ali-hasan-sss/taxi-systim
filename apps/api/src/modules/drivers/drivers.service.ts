@@ -193,6 +193,7 @@ export const driversService = {
         driverId: d.id,
         lat: loc?.lat ?? null,
         lng: loc?.lng ?? null,
+        locationAt: loc?.at ?? null,
         fullName: d.user.fullName?.trim() || "سائق",
         phone: d.user.phone ?? null,
         isBusy: isOnline ? d.isBusy : false,
