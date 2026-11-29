@@ -1,8 +1,9 @@
 const { withAndroidManifest } = require("@expo/config-plugins");
 
 /**
- * يمنع وضع تقسيم الشاشة / النوافذ المتعددة على أندرويد
- * عبر android:resizeableActivity="false".
+ * يمنع تقسيم الشاشة / النوافذ المتعددة / Picture-in-Picture على أندرويد.
+ * ملاحظة: فقاعات واتساب (chat heads) قد تبقى فوق التطبيق دون تصغير نافذتنا —
+ * لا يمكن منعها بالكامل من جانب التطبيق.
  */
 function withDisableSplitScreen(config) {
   return withAndroidManifest(config, (cfg) => {
@@ -15,10 +16,23 @@ function withDisableSplitScreen(config) {
 
     const activities = app.activity ?? [];
     for (const activity of activities) {
-      const name = activity.$?.["android:name"];
+      activity.$ = activity.$ ?? {};
+      activity.$["android:resizeableActivity"] = "false";
+      activity.$["android:supportsPictureInPicture"] = "false";
+
+      const name = activity.$["android:name"];
       if (name === ".MainActivity" || name?.endsWith(".MainActivity")) {
-        activity.$ = activity.$ ?? {};
-        activity.$["android:resizeableActivity"] = "false";
+        // يُبقي النشاط يستجيب لتغيّر التخطيط لكشف التقسيم
+        const existing = activity.$["android:configChanges"];
+        const needed = ["screenSize", "smallestScreenSize", "screenLayout", "orientation"];
+        const parts = new Set(
+          String(existing ?? "")
+            .split("|")
+            .map((s) => s.trim())
+            .filter(Boolean)
+        );
+        for (const item of needed) parts.add(item);
+        activity.$["android:configChanges"] = [...parts].join("|");
       }
     }
 

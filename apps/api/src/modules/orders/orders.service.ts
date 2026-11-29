@@ -2124,7 +2124,9 @@ export const ordersService = {
         reported != null && Number.isFinite(reported) && reported >= 0 && reported <= 200_000
           ? Math.round(reported)
           : 0;
-      precomputedTripMeters = Math.max(snapped.meters, deviceMeters);
+      // فضّل مسافة OSRM/المسار المطابق؛ عدّاد الجهاز احتياط فقط عند فشل المطابقة
+      precomputedTripMeters =
+        snapped.meters > 0 ? snapped.meters : deviceMeters > 0 ? deviceMeters : snapped.meters;
       snappedPathPoints = snapped.snappedPoints;
     }
 

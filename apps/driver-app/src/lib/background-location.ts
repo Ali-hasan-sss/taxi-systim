@@ -74,9 +74,12 @@ export async function startDriverBackgroundLocation(trip: boolean): Promise<bool
       showsBackgroundLocationIndicator: true,
       foregroundService: {
         notificationTitle: "كابتن برو",
-        notificationBody: "يعمل في الخلفية لتتبع الموقع",
+        notificationBody: trip
+          ? "رحلة نشطة — التتبع يعمل في الخلفية"
+          : "متصل للعمل — التتبع يعمل في الخلفية",
         notificationColor: "#ea580c",
-        killServiceOnDestroy: true
+        // false: بعض الأجهزة تقتل الخدمة عند التصغير إذا كانت true
+        killServiceOnDestroy: false
       }
     });
     runningMode = mode;

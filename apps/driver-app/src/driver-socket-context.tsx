@@ -15,7 +15,9 @@ import { registerDriverExitHelpers } from "./lib/exit-app";
 import { gpsFixFromLocation, readGpsFix, type GpsFix } from "./lib/gps-fix";
 import { noteTripMovement } from "./lib/trip-odometer";
 import { getDriverLocationAccessState, isDriverLocationReady } from "./lib/location-access";
+import { bumpRoomPendingOnce, notifyNewOrderLocally } from "./lib/local-order-notification";
 import { playNewPendingOrderSound } from "./lib/pending-order-sound";
+import { playDriverOrderPushSound } from "./lib/order-push-sound";
 import { clearDriverSession, getDriverSession } from "./lib/session";
 import { feedback } from "./lib/feedback";
 import { tryStartDriverWork } from "./lib/start-work";
@@ -147,14 +149,29 @@ export function DriverSocketProvider({ children }: { children: ReactNode }) {
 
     const onNewOrder = (raw: unknown) => {
       if (!isOnlineRef.current) return;
-      const p = raw as { orderId?: string; driverId?: string | null; status?: string };
+      const p = raw as {
+        orderId?: string;
+        driverId?: string | null;
+        status?: string;
+        pickupAddress?: string;
+      };
       if (!p?.orderId) return;
       if (p.driverId) return;
       if (p.status && p.status !== "PENDING") return;
       if (useDriverStore.getState().hasActiveOrder) return;
       if (AppState.currentState === "active") {
         void playNewPendingOrderSound();
+        return;
       }
+      // التطبيق مصغّر/في الخلفية: صوت + إشعار شريط الحالة (احتياط للـ push)
+      if (bumpRoomPendingOnce(p.orderId)) {
+        useDriverStore.getState().incrementRoomPendingCount();
+      }
+      void playDriverOrderPushSound("NEW_ORDER");
+      void notifyNewOrderLocally({
+        orderId: p.orderId,
+        pickupAddress: p.pickupAddress
+      });
     };
 
     const bumpFinance = () => {

@@ -15,8 +15,9 @@ function isLikelySplitScreen(windowWidth: number, windowHeight: number): boolean
   const widthRatio = windowWidth / screen.width;
   const heightRatio = windowHeight / screen.height;
   // تقسيم جانبي: عرض النافذة ينخفض بوضوح.
-  // تقسيم عمودي: حوالي نصف الارتفاع (نتجنب عتبة أعلى حتى لا تُحسب لوحة المفاتيح تقسيمًا).
-  return widthRatio < 0.88 || heightRatio < 0.55;
+  // تقسيم عمودي / نافذة عائمة مصغّرة: انخفاض الارتفاع بوضوح.
+  // عتبة الارتفاع أعلى قليلاً لالتقاط النوافذ المنبثقة (Pop-up) دون اعتبار لوحة المفاتيح.
+  return widthRatio < 0.9 || heightRatio < 0.62;
 }
 
 export function BlockSplitScreenOverlay() {
@@ -84,10 +85,10 @@ export function BlockSplitScreenOverlay() {
   return (
     <View style={styles.overlay} accessibilityViewIsModal>
       <View style={styles.card}>
-        <Text style={styles.title}>تقسيم الشاشة غير مسموح</Text>
+        <Text style={styles.title}>الشاشة الكاملة مطلوبة</Text>
         <Text style={styles.body}>
-          لا يمكن تشغيل تطبيق الكابتن مع تطبيق آخر في نفس الشاشة. أغلق وضع تقسيم الشاشة
-          وأعد فتح التطبيق بملء الشاشة للمتابعة.
+          لا يمكن تشغيل تطبيق الكابتن مع تقسيم الشاشة أو نافذة عائمة مصغّرة. أغلق التطبيق
+          الآخر أو وضع التقسيم، ثم أعد فتح الكابتن بملء الشاشة.
         </Text>
         <Text style={[styles.body, { color: theme.colors.warning }]}>
           هذا مطلوب لضمان عمل التتبع والإشعارات بشكل صحيح أثناء الرحلة.

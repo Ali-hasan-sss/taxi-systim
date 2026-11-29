@@ -128,6 +128,10 @@ export default function DriversDistributionScreen() {
   const requestSeq = useRef(0);
   const coordinatorIdRef = useRef<string | null>(null);
   const socketRef = useRef<Socket | null>(null);
+  const debouncedSearchRef = useRef("");
+  const lastUnknownDriverRefreshAtRef = useRef(0);
+  const lastPresenceRefreshAtRef = useRef(0);
+  const driversRefreshInFlightRef = useRef(false);
 
   const [drivers, setDrivers] = useState<LiveDriverDto[]>([]);
   const [, setSummary] = useState<LiveDriverSummary>(EMPTY_SUMMARY);
@@ -573,11 +577,16 @@ export default function DriversDistributionScreen() {
   }, [search]);
 
   useEffect(() => {
+    debouncedSearchRef.current = debouncedSearch;
+  }, [debouncedSearch]);
+
+  useEffect(() => {
     coordinatorIdRef.current = coordinatorId;
   }, [coordinatorId]);
 
   const loadDrivers = useCallback(
     async (mode: "initial" | "refresh" = "initial") => {
+      if (mode === "refresh" && driversRefreshInFlightRef.current) return;
       const currentRequest = ++requestSeq.current;
       const session = await getSession();
       if (!session?.accessToken) {
@@ -586,7 +595,10 @@ export default function DriversDistributionScreen() {
       }
 
       if (mode === "initial") setLoading(true);
-      else setRefreshing(true);
+      else {
+        driversRefreshInFlightRef.current = true;
+        setRefreshing(true);
+      }
       setError(null);
 
       try {
@@ -641,6 +653,7 @@ export default function DriversDistributionScreen() {
           router.replace("/login");
         }
       } finally {
+        if (mode === "refresh") driversRefreshInFlightRef.current = false;
         if (currentRequest === requestSeq.current) {
           setLoading(false);
           setRefreshing(false);
@@ -757,6 +770,12 @@ export default function DriversDistributionScreen() {
       );
 
       if (!found) {
+        // أثناء البحث السائق خارج النتائج عمداً — لا تعِد تحميل /drivers/live مع كل نقطة GPS
+        if (debouncedSearchRef.current) return;
+        const now = Date.now();
+        // بدون خنق: كل سائق غير معروف يبث موقعه ~كل ثانيتين يضرب الـ API → 429 عند إنشاء طلب
+        if (now - lastUnknownDriverRefreshAtRef.current < 12_000) return;
+        lastUnknownDriverRefreshAtRef.current = now;
         void loadDrivers("refresh");
         return;
       }
@@ -766,6 +785,9 @@ export default function DriversDistributionScreen() {
     };
 
     const refreshOnPresenceChange = () => {
+      const now = Date.now();
+      if (now - lastPresenceRefreshAtRef.current < 4_000) return;
+      lastPresenceRefreshAtRef.current = now;
       void loadDrivers("refresh");
     };
 

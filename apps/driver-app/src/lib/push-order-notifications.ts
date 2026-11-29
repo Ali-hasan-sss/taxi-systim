@@ -2,6 +2,7 @@ import * as Notifications from "expo-notifications";
 import { router } from "expo-router";
 import { AppState } from "react-native";
 import { playChatMessageSound } from "./chat-message-sound";
+import { bumpRoomPendingOnce, markNewOrderNotified } from "./local-order-notification";
 import { playDriverOrderPushSound } from "./order-push-sound";
 import { useDriverStore } from "../store";
 
@@ -49,8 +50,12 @@ export function setupDriverOrderPushHandlers(): () => void {
     }
 
     if (type === "NEW_ORDER") {
+      const orderId = typeof data.orderId === "string" ? data.orderId : null;
+      if (orderId) markNewOrderNotified(orderId);
       if (AppState.currentState !== "active") {
-        useDriverStore.getState().incrementRoomPendingCount();
+        if (!orderId || bumpRoomPendingOnce(orderId)) {
+          useDriverStore.getState().incrementRoomPendingCount();
+        }
         if (!useDriverStore.getState().hasActiveOrder) void playDriverOrderPushSound(type);
       }
       return;

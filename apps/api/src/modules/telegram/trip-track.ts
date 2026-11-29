@@ -111,43 +111,56 @@ export async function measureTelegramTripMeters(orderId: string): Promise<number
 /**
  * مسافة الطريق عبر OSRM + هندسة مطابقة للشوارع (إن توفرت).
  * عند فشل الشبكة يُرجع مسافة الهافرساين فقط بدون هندسة مطابقة.
+ *
+ * مهم: عند توفر مسار الجهاز عند الإكمال نستخدمه وحده — دمج تاريخ السيرفر
+ * مع pathPoints يضاعف المسافة بعد انقطاع الشبكة / تصغير التطبيق.
  */
 export async function measureAndSnapTripPath(
   orderId: string,
   extraPoints?: Array<{ lat: number; lng: number; at?: number }>
 ): Promise<{ meters: number; snappedPoints: Array<{ lat: number; lng: number }> | null }> {
-  const dbPoints = await prisma.driverLocationHistory.findMany({
-    where: { orderId },
-    orderBy: [{ recordedAt: "asc" }, { id: "asc" }],
-    select: { lat: true, lng: true, recordedAt: true }
-  });
+  const devicePoints = (extraPoints ?? []).filter(
+    (point) => Number.isFinite(point.lat) && Number.isFinite(point.lng)
+  );
 
-  const merged: Array<{ lat: number; lng: number; at?: number }> = dbPoints.map((p) => ({
-    lat: p.lat,
-    lng: p.lng,
-    at: p.recordedAt.getTime()
-  }));
-  if (extraPoints?.length) {
-    for (const point of extraPoints) {
-      if (!Number.isFinite(point.lat) || !Number.isFinite(point.lng)) continue;
-      merged.push({ lat: point.lat, lng: point.lng, at: point.at });
+  let track: Array<{ lat: number; lng: number; at?: number }>;
+  if (devicePoints.length >= 2) {
+    track = devicePoints.map((point) => ({
+      lat: point.lat,
+      lng: point.lng,
+      at: point.at
+    }));
+  } else {
+    const dbPoints = await prisma.driverLocationHistory.findMany({
+      where: { orderId },
+      orderBy: [{ recordedAt: "asc" }, { id: "asc" }],
+      select: { lat: true, lng: true, recordedAt: true }
+    });
+    track = dbPoints.map((p) => ({
+      lat: p.lat,
+      lng: p.lng,
+      at: p.recordedAt.getTime()
+    }));
+    for (const point of devicePoints) {
+      track.push({ lat: point.lat, lng: point.lng, at: point.at });
     }
   }
 
   const haversine = pathDistanceMeters(
-    merged.map((p, index) => ({
+    track.map((p, index) => ({
       lat: p.lat,
       lng: p.lng,
       recordedAt: new Date(typeof p.at === "number" && Number.isFinite(p.at) ? p.at : Date.now() + index)
     }))
   );
 
-  const snapped = await snapTripToRoads(merged.map((p) => ({ lat: p.lat, lng: p.lng })));
+  const snapped = await snapTripToRoads(track.map((p) => ({ lat: p.lat, lng: p.lng })));
   if (!snapped) {
     return { meters: haversine, snappedPoints: null };
   }
+  // مسافة الطرق هي المرجع عند نجاح OSRM؛ لا نرفعها بـ Math.max مع هافرساين مضخّم
   return {
-    meters: Math.max(haversine, snapped.distanceMeters),
+    meters: snapped.distanceMeters,
     snappedPoints: snapped.points
   };
 }
