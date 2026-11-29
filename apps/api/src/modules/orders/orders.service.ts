@@ -11,6 +11,7 @@ import {
   type VehicleKind
 } from "@prisma/client";
 import { prisma } from "../../shared/prisma";
+import { withDbTransaction } from "../../shared/db-transaction";
 import { AppError } from "../../shared/app-error";
 import { chatService } from "../chat/chat.service";
 import { linkCustomerToNewOrder } from "../customers/customer-phone";
@@ -1871,29 +1872,28 @@ export const ordersService = {
     orderId: string,
     point?: { lat?: number; lng?: number; accuracy?: number }
   ) {
-    const updated = await prisma.$transaction(async (tx) => {
-      const driver = await tx.driver.findUnique({ where: { userId: driverUserId } });
-      if (!driver) throw new AppError("ملف السائق غير موجود", 404);
+    // بدون معاملة تفاعلية طويلة — يقلّل P2028 عند امتلاء مجمع الاتصالات
+    const driver = await prisma.driver.findUnique({ where: { userId: driverUserId } });
+    if (!driver) throw new AppError("ملف السائق غير موجود", 404);
 
-      const order = await tx.order.findFirst({
-        where: {
-          id: orderId,
-          driverId: driver.id,
-          status: { in: EN_ROUTE_LIKE }
-        }
-      });
-      if (!order) {
-        throw new AppError("الطلب غير موجود أو لا يمكن تأكيد الركوب في هذه المرحلة", 400);
+    const order = await prisma.order.findFirst({
+      where: {
+        id: orderId,
+        driverId: driver.id,
+        status: { in: EN_ROUTE_LIKE }
       }
+    });
+    if (!order) {
+      throw new AppError("الطلب غير موجود أو لا يمكن تأكيد الركوب في هذه المرحلة", 400);
+    }
 
-      return tx.order.update({
-        where: { id: orderId },
-        data: {
-          status: OrderStatus.STARTED,
-          startedAt: order.startedAt ?? new Date()
-        },
-        include: orderIncludeDriverUser
-      });
+    const updated = await prisma.order.update({
+      where: { id: orderId },
+      data: {
+        status: OrderStatus.STARTED,
+        startedAt: order.startedAt ?? new Date()
+      },
+      include: orderIncludeDriverUser
     });
     if (updated.driverId) {
       rememberTelegramTrip(updated.driverId, updated.id);
@@ -2131,7 +2131,7 @@ export const ordersService = {
       snappedPathPoints = snapped.snappedPoints;
     }
 
-    const result = await prisma.$transaction(async (tx) => {
+    const result = await withDbTransaction(async (tx) => {
       const driver = await tx.driver.findUnique({ where: { userId: driverUserId } });
       if (!driver) throw new AppError("ملف السائق غير موجود", 404);
 

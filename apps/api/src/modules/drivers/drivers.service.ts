@@ -11,7 +11,13 @@ const LIVE_DRIVERS_PAGE_MAX = 100;
 
 export type LiveDriversStatusFilter = "all" | "available" | "busy";
 
+let lastOrphanSyncAt = 0;
+
 async function syncMissingDriverRows() {
+  const now = Date.now();
+  // لا تُنفَّذ مع كل طلب live — كانت تضغط Postgres تحت قصف الخريطة
+  if (now - lastOrphanSyncAt < 60_000) return;
+  lastOrphanSyncAt = now;
   const orphans = await prisma.user.findMany({
     where: { role: Role.DRIVER, isActive: true, deletedAt: null, driver: { is: null } },
     select: { id: true }
@@ -20,6 +26,25 @@ async function syncMissingDriverRows() {
   await prisma.driver.createMany({
     data: orphans.map((u) => ({ userId: u.id })),
     skipDuplicates: true
+  });
+}
+
+const liveDriversCache = new Map<string, { at: number; page: unknown }>();
+const LIVE_CACHE_TTL_MS = 2_500;
+
+function liveCacheKey(opts?: {
+  q?: string | null;
+  limit?: number;
+  offset?: number;
+  status?: LiveDriversStatusFilter;
+  includeInactive?: boolean;
+}): string {
+  return JSON.stringify({
+    q: typeof opts?.q === "string" ? opts.q.trim() : "",
+    limit: opts?.limit ?? LIVE_DRIVERS_PAGE_DEFAULT,
+    offset: opts?.offset ?? 0,
+    status: opts?.status ?? "all",
+    includeInactive: opts?.includeInactive === true
   });
 }
 
@@ -90,6 +115,12 @@ export const driversService = {
       includeInactive?: boolean;
     }
   ) {
+    const cacheKey = liveCacheKey(opts);
+    const cached = liveDriversCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < LIVE_CACHE_TTL_MS) {
+      return cached.page as Awaited<ReturnType<typeof driversService.listLiveWithNames>>;
+    }
+
     await syncMissingDriverRows();
     const q = typeof opts?.q === "string" ? opts.q.trim() : "";
     const limit = Math.min(LIVE_DRIVERS_PAGE_MAX, Math.max(1, opts?.limit ?? LIVE_DRIVERS_PAGE_DEFAULT));
@@ -100,7 +131,7 @@ export const driversService = {
     const connectedSet = new Set(connectedIds);
 
     if (connectedIds.length === 0 && !includeInactive) {
-      return {
+      const empty = {
         drivers: [],
         total: 0,
         nextOffset: null,
@@ -110,6 +141,8 @@ export const driversService = {
           driversOnMap: 0
         }
       };
+      liveDriversCache.set(cacheKey, { at: Date.now(), page: empty });
+      return empty;
     }
 
     const where = {
@@ -207,7 +240,7 @@ export const driversService = {
       };
     });
 
-    return {
+    const page = {
       drivers: items,
       total,
       nextOffset: offset + items.length < total ? offset + items.length : null,
@@ -217,5 +250,13 @@ export const driversService = {
         driversOnMap: locs.filter((loc) => connectedSet.has(loc.driverId)).length
       }
     };
+    liveDriversCache.set(cacheKey, { at: Date.now(), page });
+    if (liveDriversCache.size > 40) {
+      const cutoff = Date.now() - LIVE_CACHE_TTL_MS * 2;
+      for (const [key, value] of liveDriversCache) {
+        if (value.at < cutoff) liveDriversCache.delete(key);
+      }
+    }
+    return page;
   }
 };
