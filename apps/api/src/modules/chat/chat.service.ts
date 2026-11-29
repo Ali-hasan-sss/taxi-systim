@@ -359,17 +359,25 @@ export const chatService = {
     });
     if (!order) throw new AppError("الطلب غير موجود", 404);
 
-    const existing = await prisma.chatRoom.findUnique({ where: { orderId } });
-    if (existing) return existing;
-
     const title = `طلب: ${order.customerName}`;
-    return prisma.chatRoom.create({
-      data: {
-        type: ChatRoomType.ORDER,
-        orderId,
-        title
+    // upsert يمنع P2002 عند فتح المحادثة من طرفين في نفس اللحظة
+    try {
+      return await prisma.chatRoom.upsert({
+        where: { orderId },
+        create: {
+          type: ChatRoomType.ORDER,
+          orderId,
+          title
+        },
+        update: {}
+      });
+    } catch (e) {
+      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
+        const existing = await prisma.chatRoom.findUnique({ where: { orderId } });
+        if (existing) return existing;
       }
-    });
+      throw e;
+    }
   },
 
   /** أرشفة محادثة الطلب تلقائيًا عند اكتماله (idempotent). */

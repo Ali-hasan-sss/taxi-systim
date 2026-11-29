@@ -1965,16 +1965,16 @@ export const ordersService = {
         where: { id: orderId },
         select: { customerName: true }
       });
-      let room = await tx.chatRoom.findUnique({ where: { orderId } });
-      if (!room) {
-        room = await tx.chatRoom.create({
-          data: {
-            type: ChatRoomType.ORDER,
-            orderId,
-            title: `طلب: ${orderRow.customerName}`
-          }
-        });
-      } else if (room.archivedAt) {
+      let room = await tx.chatRoom.upsert({
+        where: { orderId },
+        create: {
+          type: ChatRoomType.ORDER,
+          orderId,
+          title: `طلب: ${orderRow.customerName}`
+        },
+        update: {}
+      });
+      if (room.archivedAt) {
         room = await tx.chatRoom.update({
           where: { id: room.id },
           data: { archivedAt: null, archivedByUserId: null }
