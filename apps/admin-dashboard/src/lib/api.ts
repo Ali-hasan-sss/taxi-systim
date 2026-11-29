@@ -1466,7 +1466,8 @@ export const api = {
       customerPhone?: string;
       pickupAddress: string;
       dropoffAddress: string;
-      amount: number;
+      amount?: number;
+      distanceFare?: boolean;
       notes?: string;
       broadcastTarget?: OrderBroadcastTarget;
       vehicleRequirement?: OrderVehicleRequirement;

@@ -158,6 +158,7 @@ export default function DriversDistributionScreen() {
   const [quickTo, setQuickTo] = useState("");
   const [quickPhone, setQuickPhone] = useState("");
   const [quickAmount, setQuickAmount] = useState("");
+  const [quickPricingMode, setQuickPricingMode] = useState<"auto" | "manual">("manual");
   const [quickCondition, setQuickCondition] = useState<VehicleCondition>("NEW");
   const [quickName, setQuickName] = useState("");
   const [quickNotes, setQuickNotes] = useState("");
@@ -469,6 +470,13 @@ export default function DriversDistributionScreen() {
     choiceTextOn: {
       color: t.colors.primary,
       fontWeight: "800" as const
+    },
+    autoFareHint: {
+      color: t.colors.textMuted,
+      fontSize: 13,
+      lineHeight: 20,
+      marginTop: 8,
+      ...rtlText
     },
     pendingToolbar: {
       flexDirection: "row-reverse" as const,
@@ -867,6 +875,7 @@ export default function DriversDistributionScreen() {
     setQuickTo("");
     setQuickPhone("");
     setQuickAmount("");
+    setQuickPricingMode("manual");
     setQuickName("");
     setQuickNotes("");
     setQuickCondition(driver.vehicleCondition === "OLD" ? "OLD" : "NEW");
@@ -950,8 +959,9 @@ export default function DriversDistributionScreen() {
       return;
     }
 
+    const autoFare = quickPricingMode === "auto";
     const amount = Number(quickAmount.replace(",", ".").trim());
-    if (!Number.isFinite(amount) || amount <= 0) {
+    if (!autoFare && (!Number.isFinite(amount) || amount <= 0)) {
       feedback.warning("أدخل مبلغًا صالحًا أكبر من صفر.");
       return;
     }
@@ -971,7 +981,7 @@ export default function DriversDistributionScreen() {
         customerPhone: quickPhone.trim() || undefined,
         pickupAddress: quickFrom.trim(),
         dropoffAddress: quickTo.trim(),
-        amount,
+        ...(autoFare ? { distanceFare: true } : { amount }),
         notes: quickNotes.trim() || undefined,
         broadcastTarget: "ALL",
         vehicleCondition: quickCondition,
@@ -1232,22 +1242,51 @@ export default function DriversDistributionScreen() {
                       <Text style={[styles.choiceText, quickCondition === "OLD" && styles.choiceTextOn]}>قديمة</Text>
                     </Pressable>
                   </View>
-                  <Text style={styles.fieldLabel}>الأجرة</Text>
-                  <TextInput
-                    value={quickAmount}
-                    onChangeText={setQuickAmount}
-                    placeholder="0"
-                    placeholderTextColor={theme.colors.placeholder}
-                    style={styles.input}
-                    keyboardType="decimal-pad"
-                    editable={!submittingOrder}
-                    onFocus={() => {
-                      setTimeout(
-                        () => assignScrollRef.current?.scrollToEnd({ animated: true }),
-                        Platform.OS === "android" ? 280 : 120
-                      );
-                    }}
-                  />
+                  <Text style={styles.fieldLabel}>تسعير الطلب</Text>
+                  <View style={styles.choiceRow}>
+                    <Pressable
+                      onPress={() => setQuickPricingMode("auto")}
+                      style={[styles.choice, quickPricingMode === "auto" && styles.choiceOn]}
+                      disabled={submittingOrder}
+                    >
+                      <Text style={[styles.choiceText, quickPricingMode === "auto" && styles.choiceTextOn]}>
+                        تسعير آلي
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => setQuickPricingMode("manual")}
+                      style={[styles.choice, quickPricingMode === "manual" && styles.choiceOn]}
+                      disabled={submittingOrder}
+                    >
+                      <Text style={[styles.choiceText, quickPricingMode === "manual" && styles.choiceTextOn]}>
+                        تسعير يدوي
+                      </Text>
+                    </Pressable>
+                  </View>
+                  {quickPricingMode === "manual" ? (
+                    <>
+                      <Text style={styles.fieldLabel}>الأجرة</Text>
+                      <TextInput
+                        value={quickAmount}
+                        onChangeText={setQuickAmount}
+                        placeholder="0"
+                        placeholderTextColor={theme.colors.placeholder}
+                        style={styles.input}
+                        keyboardType="decimal-pad"
+                        editable={!submittingOrder}
+                        onFocus={() => {
+                          setTimeout(
+                            () => assignScrollRef.current?.scrollToEnd({ animated: true }),
+                            Platform.OS === "android" ? 280 : 120
+                          );
+                        }}
+                      />
+                    </>
+                  ) : (
+                    <Text style={styles.autoFareHint}>
+                      تُحسب الأجرة تلقائيًا حسب المسافة عند انتهاء الرحلة (نفس تسعيرة تيليجرام).
+                    </Text>
+                  )}
                   <Text style={styles.fieldLabel}>ملاحظات</Text>
                   <TextInput
                     value={quickNotes}

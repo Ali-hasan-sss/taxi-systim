@@ -2555,6 +2555,50 @@ body {
   gap: 10px;
 }
 
+.pricing-mode-field {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pricing-mode-label {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--brand-text);
+}
+
+.pricing-mode-row {
+  display: flex;
+  gap: 8px;
+}
+
+.pricing-mode-chip {
+  flex: 1;
+  border: 1px solid var(--brand-card-border);
+  border-radius: 14px;
+  padding: 11px 12px;
+  background: var(--brand-bg-muted);
+  color: var(--brand-text-muted);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.pricing-mode-chip.is-on {
+  border-color: var(--brand-primary);
+  background: color-mix(in srgb, var(--brand-primary) 12%, #fff);
+  color: var(--brand-primary);
+}
+
+.pricing-mode-hint {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--brand-text-muted);
+}
+
 @media (max-width: 640px) {
   .modal-form__grid {
     grid-template-columns: 1fr;

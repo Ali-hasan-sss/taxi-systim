@@ -27,7 +27,7 @@ export async function withDbTransaction<T>(
 ): Promise<T> {
   const maxWait = opts?.maxWait ?? DEFAULT_MAX_WAIT_MS;
   const timeout = opts?.timeout ?? DEFAULT_TIMEOUT_MS;
-  const retries = opts?.retries ?? 2;
+  const retries = opts?.retries ?? 3;
 
   let lastError: unknown;
   for (let attempt = 0; attempt <= retries; attempt += 1) {

@@ -254,7 +254,9 @@ export function DriverSocketProvider({ children }: { children: ReactNode }) {
   }, [socket, myDriverId, setOnline, setWorkBlocked]);
 
   useEffect(() => {
-    if (!isOnline || !myDriverId || !socket) return;
+    // أثناء الرحلة نستمر بتسجيل المسار محليًا حتى لو انقطع السوكيت أو الشبكة.
+    const shouldTrack = Boolean(myDriverId) && (isOnline || tripTracking);
+    if (!shouldTrack) return;
 
     let cancelled = false;
     let sub: Location.LocationSubscription | null = null;
@@ -262,7 +264,13 @@ export function DriverSocketProvider({ children }: { children: ReactNode }) {
     const emitLoc = (fix: GpsFix, at = Date.now()) => {
       const orderId = useDriverStore.getState().telegramTripOrderId;
       if (orderId) void noteTripMovement(orderId, fix.lat, fix.lng, at);
-      if (!socket.connected) socket.connect();
+
+      if (!myDriverId || !socket) return;
+      if (!isOnlineRef.current) return;
+      if (!socket.connected) {
+        socket.connect();
+        return;
+      }
       socket.emit("driver:location", {
         driverId: myDriverId,
         lat: fix.lat,
@@ -281,8 +289,9 @@ export function DriverSocketProvider({ children }: { children: ReactNode }) {
     };
 
     setDriverBackgroundLocationEmitter(emitLoc);
-    socket.on("connect", onSocketConnect);
-    if (socket.connected) void tryEmitCurrent();
+    socket?.on("connect", onSocketConnect);
+    if (socket?.connected) void tryEmitCurrent();
+    else void tryEmitCurrent();
 
     void (async () => {
       const background = await startDriverBackgroundLocation(tripTracking);
@@ -298,6 +307,7 @@ export function DriverSocketProvider({ children }: { children: ReactNode }) {
       sub = await Location.watchPositionAsync(
         {
           accuracy: Location.Accuracy.BestForNavigation,
+          // أثناء الرحلة نلتقط تحركات أدق ثم نُصفّي محليًا كل ~10م
           distanceInterval: tripTracking ? 5 : 8,
           timeInterval: 2_000
         },
@@ -311,7 +321,7 @@ export function DriverSocketProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
       setDriverBackgroundLocationEmitter(null);
-      socket.off("connect", onSocketConnect);
+      socket?.off("connect", onSocketConnect);
       void stopDriverBackgroundLocation();
       void sub?.remove();
     };

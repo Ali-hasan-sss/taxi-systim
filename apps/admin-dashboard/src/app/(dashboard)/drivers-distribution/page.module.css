@@ -653,6 +653,37 @@
   color: var(--brand-text);
 }
 
+.pricingChoices {
+  display: flex;
+  gap: 8px;
+}
+
+.pricingChoice {
+  flex: 1;
+  border: 1px solid var(--brand-card-border);
+  border-radius: 14px;
+  padding: 11px 12px;
+  background: var(--brand-bg-muted);
+  color: var(--brand-text-muted);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.pricingChoiceOn {
+  border-color: var(--brand-primary);
+  background: color-mix(in srgb, var(--brand-primary) 12%, #fff);
+  color: var(--brand-primary);
+}
+
+.pricingHint {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--brand-text-muted);
+}
+
 .input,
 .textarea {
   width: 100%;

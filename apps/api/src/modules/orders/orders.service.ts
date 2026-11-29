@@ -604,7 +604,7 @@ async function cancelOrderByStaffWithoutFine(
   orderId: string,
   opts: { coordinatorId?: string; archivedByUserId?: string; cancelReason: string }
 ) {
-  return prisma.$transaction(async (tx) => {
+  return withDbTransaction(async (tx) => {
     const order = await tx.order.findFirst({
       where: {
         id: orderId,
@@ -737,7 +737,7 @@ export const ordersService = {
       quoteAmount = Number.isFinite(minFare) && minFare > 0 ? minFare : 150;
     }
 
-    return prisma.$transaction(async (tx) => {
+    return withDbTransaction(async (tx) => {
       let assignDriver: { id: string; vehicleKind: VehicleKind | null; isBusy: boolean } | null = null;
 
       if (assignToDriverId) {
@@ -918,7 +918,7 @@ export const ordersService = {
   },
 
   async assignByCoordinator(coordinatorUserId: string, orderId: string, driverId: string) {
-    return prisma.$transaction(async (tx) => {
+    return withDbTransaction(async (tx) => {
       const coordinator = await tx.coordinator.findUnique({ where: { userId: coordinatorUserId } });
       if (!coordinator) throw new AppError("ملف المنسق غير موجود", 404);
 
@@ -967,7 +967,7 @@ export const ordersService = {
   },
 
   async assignByAdmin(orderId: string, driverId: string) {
-    return prisma.$transaction(async (tx) => {
+    return withDbTransaction(async (tx) => {
       const order = await tx.order.findFirst({ where: { id: orderId } });
       if (!order) throw new AppError("الطلب غير موجود", 404);
       if (order.status !== OrderStatus.PENDING) {
@@ -1816,7 +1816,7 @@ export const ordersService = {
   },
 
   async acceptOrderByDriver(driverUserId: string, orderId: string) {
-    return prisma.$transaction(async (tx) => {
+    return withDbTransaction(async (tx) => {
       const driver = await tx.driver.findUnique({
         where: { userId: driverUserId },
         include: { user: { select: { isActive: true } } }
@@ -1949,7 +1949,7 @@ export const ordersService = {
       ? `السائق ${driverName} وصل إلى موقع الزبون\nالموقع: ${place}`
       : `السائق ${driverName} وصل إلى موقع الزبون`;
 
-    const sent = await prisma.$transaction(async (tx) => {
+    const sent = await withDbTransaction(async (tx) => {
       const claimed = await tx.order.updateMany({
         where: {
           id: orderId,
@@ -2017,7 +2017,7 @@ export const ordersService = {
   },
 
   async cancelByDriver(driverUserId: string, orderId: string) {
-    const result = await prisma.$transaction(async (tx) => {
+    const result = await withDbTransaction(async (tx) => {
       const driver = await tx.driver.findUnique({ where: { userId: driverUserId } });
       if (!driver) throw new AppError("ملف السائق غير موجود", 404);
 
@@ -2124,10 +2124,16 @@ export const ordersService = {
         reported != null && Number.isFinite(reported) && reported >= 0 && reported <= 200_000
           ? Math.round(reported)
           : 0;
-      // فضّل مسافة OSRM المنطقية؛ وإلا عدّاد/أثر الجهاز
-      precomputedTripMeters =
-        snapped.meters > 0 ? snapped.meters : deviceMeters > 0 ? deviceMeters : snapped.meters;
-      // للعرض: مسار OSRM فقط إن وُجد؛ وإلا مسار GPS الحقيقي الذي سلكه الكابتن
+      // مسار الجهاز المحلي أولاً (يعمل بعد انقطاع الشبكة)، وOSRM فقط إن كان قريبًا منه
+      if (deviceMeters > 0 && (devicePath?.length ?? 0) >= 2) {
+        const osrmOk =
+          snapped.meters > 0 &&
+          snapped.meters >= deviceMeters * 0.7 &&
+          snapped.meters <= deviceMeters * 1.35;
+        precomputedTripMeters = osrmOk ? snapped.meters : deviceMeters;
+      } else {
+        precomputedTripMeters = snapped.meters > 0 ? snapped.meters : deviceMeters;
+      }
       snappedPathPoints = snapped.snappedPoints;
     }
 

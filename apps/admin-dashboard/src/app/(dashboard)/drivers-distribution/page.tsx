@@ -139,6 +139,7 @@ export default function DriversDistributionPage() {
     amount: "",
     notes: ""
   });
+  const [pricingMode, setPricingMode] = useState<"auto" | "manual">("manual");
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedSearch(search.trim()), 300);
@@ -449,6 +450,7 @@ export default function DriversDistributionPage() {
     setOrderModalMode("choose");
     setPendingOrders([]);
     setSelectedPendingOrderId(null);
+    setPricingMode("manual");
     setForm({
       customerName: "",
       customerPhone: "",
@@ -470,6 +472,7 @@ export default function DriversDistributionPage() {
   const openNewOrderForm = () => {
     setOrderModalMode("new");
     setSelectedPendingOrderId(null);
+    setPricingMode("manual");
     setForm({
       customerName: "",
       customerPhone: "",
@@ -547,8 +550,9 @@ export default function DriversDistributionPage() {
 
     if (!accessToken || !modalDriver) return;
 
+    const autoFare = pricingMode === "auto";
     const amount = Number(form.amount.replace(",", ".").trim());
-    if (!Number.isFinite(amount) || amount <= 0) {
+    if (!autoFare && (!Number.isFinite(amount) || amount <= 0)) {
       setError("أدخل مبلغًا صالحًا أكبر من صفر.");
       return;
     }
@@ -571,7 +575,7 @@ export default function DriversDistributionPage() {
         customerPhone: form.customerPhone.trim() || undefined,
         pickupAddress: form.pickupAddress.trim(),
         dropoffAddress: form.dropoffAddress.trim(),
-        amount,
+        ...(autoFare ? { distanceFare: true } : { amount }),
         notes: form.notes.trim() || undefined,
         broadcastTarget: "ALL",
         assignToDriverId: modalDriver.driverId
@@ -880,17 +884,46 @@ export default function DriversDistributionPage() {
                     />
                   </label>
 
-                  <label className={styles.field}>
-                    <span className={styles.label}>الأجرة</span>
-                    <input
-                      className={styles.input}
-                      required
-                      inputMode="decimal"
-                      value={form.amount}
-                      onChange={(event) => setForm((current) => ({ ...current, amount: event.target.value }))}
-                      placeholder="0"
-                    />
-                  </label>
+                  <div className={styles.fieldWide}>
+                    <span className={styles.label}>تسعير الطلب</span>
+                    <div className={styles.pricingChoices}>
+                      <button
+                        type="button"
+                        className={`${styles.pricingChoice} ${pricingMode === "auto" ? styles.pricingChoiceOn : ""}`}
+                        onClick={() => setPricingMode("auto")}
+                        disabled={submittingOrder}
+                      >
+                        تسعير آلي
+                      </button>
+                      <button
+                        type="button"
+                        className={`${styles.pricingChoice} ${pricingMode === "manual" ? styles.pricingChoiceOn : ""}`}
+                        onClick={() => setPricingMode("manual")}
+                        disabled={submittingOrder}
+                      >
+                        تسعير يدوي
+                      </button>
+                    </div>
+                    {pricingMode === "auto" ? (
+                      <p className={styles.pricingHint}>
+                        تُحسب الأجرة تلقائيًا حسب المسافة عند انتهاء الرحلة (نفس تسعيرة تيليجرام).
+                      </p>
+                    ) : null}
+                  </div>
+
+                  {pricingMode === "manual" ? (
+                    <label className={styles.field}>
+                      <span className={styles.label}>الأجرة</span>
+                      <input
+                        className={styles.input}
+                        required
+                        inputMode="decimal"
+                        value={form.amount}
+                        onChange={(event) => setForm((current) => ({ ...current, amount: event.target.value }))}
+                        placeholder="0"
+                      />
+                    </label>
+                  ) : null}
 
                   <label className={styles.fieldWide}>
                     <span className={styles.label}>ملاحظات</span>

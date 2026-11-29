@@ -401,7 +401,7 @@ export default function DriverOrdersTab() {
         placeName
       );
       setInProgress(row);
-      feedback.toast("تم إبلاغ المنسق بوصولك إلى موقع الزبون.", "تم الإبلاغ");
+      feedback.toast("تم إبلاغ المنسق بوصولك.", "تم");
     } catch (e) {
       const msg = e instanceof Error ? e.message : "تعذر إبلاغ المنسق بالوصول";
       setError(msg);
@@ -924,23 +924,19 @@ export default function DriverOrdersTab() {
                   revealCustomerPhone={arrived}
                   footer={
                     <View style={styles.inProgressActions}>
-                      <Pressable
-                        style={[
-                          styles.btnArrive,
-                          arrived && styles.btnArriveDone,
-                          rowBusy && styles.btnDisabled
-                        ]}
-                        disabled={rowBusy || arrived}
-                        onPress={() => void onArriveAtCustomer(item.id)}
-                      >
-                        {arriving ? (
-                          <ActivityIndicator color={theme.colors.textInverse} />
-                        ) : (
-                          <Text style={[styles.btnArriveText, arrived && styles.btnArriveDoneText]}>
-                            {arrived ? "تم إبلاغ المنسق بالوصول" : "أنا في موقع الزبون"}
-                          </Text>
-                        )}
-                      </Pressable>
+                      {!arrived ? (
+                        <Pressable
+                          style={[styles.btnArrive, rowBusy && styles.btnDisabled]}
+                          disabled={rowBusy}
+                          onPress={() => void onArriveAtCustomer(item.id)}
+                        >
+                          {arriving ? (
+                            <ActivityIndicator color={theme.colors.textInverse} />
+                          ) : (
+                            <Text style={styles.btnArriveText}>أنا في موقع الزبون</Text>
+                          )}
+                        </Pressable>
+                      ) : null}
                       <View style={[styles.footerRow, { marginTop: 0 }]}>
                         {chatBtn(item.id)}
                         <Pressable

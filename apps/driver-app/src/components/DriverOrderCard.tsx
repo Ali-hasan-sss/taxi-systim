@@ -43,18 +43,6 @@ const STATUS_AR: Record<string, string> = {
   CANCELLED: "ملغى"
 };
 
-const BROADCAST_AR: Record<string, string> = {
-  ALL: "جميع السائقين",
-  NEAREST_THREE: "أقرب 3 سائقين"
-};
-
-const VEHICLE_REQ_AR: Record<string, string> = {
-  ANY: "غير مهم",
-  PUBLIC: "عامة",
-  PRIVATE: "خاصة",
-  VIP: "VIP"
-};
-
 function mapStatusForPill(status: string): string {
   switch (status) {
     case "ARRIVED":
@@ -199,25 +187,6 @@ export function DriverOrderCard({
       fontWeight: "800" as const,
       fontSize: 12,
       ...rtlText
-    },
-    badge: {
-      backgroundColor: t.colors.chipBg,
-      color: t.colors.chipText,
-      paddingHorizontal: 10,
-      paddingVertical: 4,
-      borderRadius: 8,
-      overflow: "hidden" as const,
-      fontSize: 11,
-      fontWeight: "700" as const,
-      ...rtlText
-    },
-    tripTitle: {
-      fontSize: 17,
-      fontWeight: "800" as const,
-      color: t.colors.text,
-      ...rtlText,
-      marginBottom: 8,
-      textAlign: "right" as const
     },
     addressBlock: {
       gap: 10,
@@ -451,15 +420,7 @@ export function DriverOrderCard({
         <Text style={[styles.statusPill, pillColors]}>
           {STATUS_AR[item.status] ?? item.status}
         </Text>
-        <Text style={styles.badge}>{BROADCAST_AR[item.broadcastTarget] ?? item.broadcastTarget}</Text>
-        <Text style={styles.badge}>
-          {item.vehicleCondition === "OLD" ? "قديمة" : item.vehicleCondition === "ANY" ? "غير مهم" : "جديدة"}
-        </Text>
-        <Text style={styles.badge}>
-          سيارة: {VEHICLE_REQ_AR[item.vehicleRequirement ?? "ANY"] ?? (item.vehicleRequirement ?? "ANY")}
-        </Text>
       </View>
-      <Text style={styles.tripTitle}>طلب تكسي</Text>
       {showPhoneBlock ? (
         <View style={styles.phoneRow}>
           <Text style={styles.phone}>

@@ -27,6 +27,8 @@ const EMPTY_FORM = {
   vehicleCondition: "ANY" as OrderVehicleCondition
 };
 
+type PricingMode = "auto" | "manual";
+
 export function CreateOrderModal({
   open,
   token,
@@ -39,12 +41,14 @@ export function CreateOrderModal({
   onCreated?: () => void | Promise<void>;
 }) {
   const [form, setForm] = useState(EMPTY_FORM);
+  const [pricingMode, setPricingMode] = useState<PricingMode>("manual");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) {
       setForm(EMPTY_FORM);
+      setPricingMode("manual");
       setSubmitting(false);
       setError(null);
     }
@@ -54,8 +58,9 @@ export function CreateOrderModal({
     event.preventDefault();
     if (!token) return;
 
+    const autoFare = pricingMode === "auto";
     const amount = Number(form.amount.replace(",", ".").trim());
-    if (!Number.isFinite(amount) || amount <= 0) {
+    if (!autoFare && (!Number.isFinite(amount) || amount <= 0)) {
       setError("أدخل مبلغًا صالحًا أكبر من صفر.");
       return;
     }
@@ -77,7 +82,7 @@ export function CreateOrderModal({
         customerPhone: form.customerPhone.trim() || undefined,
         pickupAddress: form.pickupAddress.trim(),
         dropoffAddress: form.dropoffAddress.trim(),
-        amount,
+        ...(autoFare ? { distanceFare: true } : { amount }),
         notes: form.notes.trim() || undefined,
         broadcastTarget: "ALL",
         vehicleRequirement: form.vehicleRequirement,
@@ -138,14 +143,40 @@ export function CreateOrderModal({
               value={form.dropoffAddress}
               onChange={(e) => setForm((current) => ({ ...current, dropoffAddress: e.target.value }))}
             />
-            <input
-              className="input-styled"
-              required
-              inputMode="decimal"
-              placeholder="الأجرة"
-              value={form.amount}
-              onChange={(e) => setForm((current) => ({ ...current, amount: e.target.value }))}
-            />
+            <div className="pricing-mode-field">
+              <span className="pricing-mode-label">تسعير الطلب</span>
+              <div className="pricing-mode-row">
+                <button
+                  type="button"
+                  className={`pricing-mode-chip${pricingMode === "auto" ? " is-on" : ""}`}
+                  onClick={() => setPricingMode("auto")}
+                  disabled={submitting}
+                >
+                  تسعير آلي
+                </button>
+                <button
+                  type="button"
+                  className={`pricing-mode-chip${pricingMode === "manual" ? " is-on" : ""}`}
+                  onClick={() => setPricingMode("manual")}
+                  disabled={submitting}
+                >
+                  تسعير يدوي
+                </button>
+              </div>
+              {pricingMode === "auto" ? (
+                <p className="pricing-mode-hint">تُحسب الأجرة تلقائيًا حسب المسافة عند انتهاء الرحلة.</p>
+              ) : null}
+            </div>
+            {pricingMode === "manual" ? (
+              <input
+                className="input-styled"
+                required
+                inputMode="decimal"
+                placeholder="الأجرة"
+                value={form.amount}
+                onChange={(e) => setForm((current) => ({ ...current, amount: e.target.value }))}
+              />
+            ) : null}
             <div className="select-wrap">
               <select
                 className="select-styled"

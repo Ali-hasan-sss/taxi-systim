@@ -171,19 +171,7 @@ export function LiveTripMeter({ orderId }: Props) {
 
   useEffect(() => {
     if (!webReady || points.length === 0) return;
-    // حدّث الخريطة عند تقدّم المسار (كل نقطتين على الأقل بعد البداية)
-    if (
-      lastInjectedLenRef.current > 0 &&
-      points.length === lastInjectedLenRef.current
-    ) {
-      return;
-    }
-    if (
-      lastInjectedLenRef.current > 1 &&
-      points.length - lastInjectedLenRef.current < 2
-    ) {
-      return;
-    }
+    if (points.length === lastInjectedLenRef.current) return;
     lastInjectedLenRef.current = points.length;
     pushPath(points);
   }, [points, pushPath, webReady]);
@@ -214,7 +202,7 @@ export function LiveTripMeter({ orderId }: Props) {
         </View>
       </View>
       <Text style={styles.hint}>
-        تحديث مباشر مثل عدّاد السيارة — الأجرة تقديرية وتُثبَّت عند إنهاء التوصيل
+        المسار يُرسم على الخريطة ويُحفظ على الجهاز كل ~10م حتى إنهاء التوصيل ثم يُرفع للسيرفر
       </Text>
       <View style={styles.mapWrap}>
         <WebView
