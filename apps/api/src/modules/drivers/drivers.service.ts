@@ -11,6 +11,34 @@ const LIVE_DRIVERS_PAGE_MAX = 100;
 
 export type LiveDriversStatusFilter = "all" | "available" | "busy";
 
+export type LiveDriverListItem = {
+  driverId: string;
+  lat: number | null;
+  lng: number | null;
+  locationAt: number | null;
+  fullName: string;
+  phone: string | null;
+  isBusy: boolean;
+  isOnline: boolean;
+  status: string;
+  vehicleBrand: string | null;
+  vehicleKind: string | null;
+  vehicleCondition: string;
+  vehicleColor: string | null;
+  vehicleNumber: string | null;
+};
+
+export type LiveDriversPage = {
+  drivers: LiveDriverListItem[];
+  total: number;
+  nextOffset: number | null;
+  summary: {
+    totalDrivers: number;
+    activeDrivers: number;
+    driversOnMap: number;
+  };
+};
+
 let lastOrphanSyncAt = 0;
 
 async function syncMissingDriverRows() {
@@ -29,7 +57,7 @@ async function syncMissingDriverRows() {
   });
 }
 
-const liveDriversCache = new Map<string, { at: number; page: unknown }>();
+const liveDriversCache = new Map<string, { at: number; page: LiveDriversPage }>();
 const LIVE_CACHE_TTL_MS = 2_500;
 
 function liveCacheKey(opts?: {
@@ -114,11 +142,11 @@ export const driversService = {
       status?: LiveDriversStatusFilter;
       includeInactive?: boolean;
     }
-  ) {
+  ): Promise<LiveDriversPage> {
     const cacheKey = liveCacheKey(opts);
     const cached = liveDriversCache.get(cacheKey);
     if (cached && Date.now() - cached.at < LIVE_CACHE_TTL_MS) {
-      return cached.page as Awaited<ReturnType<typeof driversService.listLiveWithNames>>;
+      return cached.page;
     }
 
     await syncMissingDriverRows();
