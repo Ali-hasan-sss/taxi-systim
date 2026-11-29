@@ -60,3 +60,22 @@ export function formatChatSenderLabel(sender: { fullName: string; role: string }
   if (sender.role === "DRIVER") return `${name} (سائق)`;
   return name;
 }
+
+/** أجرة المسافة (تيليجرام / distanceFare): أول 2 كم بالحد الأدنى ثم كل 100م. */
+export const DISTANCE_FARE_INCLUDED_METERS = 2000;
+export const DISTANCE_FARE_STEP_METERS = 100;
+export const DISTANCE_FARE_DEFAULT_MIN = 150;
+export const DISTANCE_FARE_DEFAULT_PER_100M = 10;
+
+export function distanceTripFare(
+  distanceMeters: number,
+  baseFare: number,
+  per100m: number
+): number {
+  const distance = Number.isFinite(distanceMeters) && distanceMeters > 0 ? distanceMeters : 0;
+  const base = Number.isFinite(baseFare) && baseFare > 0 ? baseFare : 0;
+  const stepPrice = Number.isFinite(per100m) && per100m > 0 ? per100m : 0;
+  if (distance <= DISTANCE_FARE_INCLUDED_METERS) return Math.round(base * 100) / 100;
+  const steps = Math.ceil((distance - DISTANCE_FARE_INCLUDED_METERS) / DISTANCE_FARE_STEP_METERS);
+  return Math.round((base + steps * stepPrice) * 100) / 100;
+}

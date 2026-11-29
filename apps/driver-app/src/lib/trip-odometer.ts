@@ -8,6 +8,12 @@ const MAX_PATH_POINTS = 4_000;
 
 export type TripPathPoint = { lat: number; lng: number; at: number };
 
+export type TripOdometerSnapshot = {
+  orderId: string;
+  meters: number;
+  points: TripPathPoint[];
+};
+
 type OdometerState = {
   orderId: string;
   meters: number;
@@ -17,9 +23,12 @@ type OdometerState = {
   points: TripPathPoint[];
 };
 
+type TripOdometerListener = (snapshot: TripOdometerSnapshot | null) => void;
+
 let memory: OdometerState | null = null;
 let loaded = false;
 let chain: Promise<void> = Promise.resolve();
+const listeners = new Set<TripOdometerListener>();
 
 function haversineMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
   const earth = 6_371_000;
@@ -29,6 +38,23 @@ function haversineMeters(lat1: number, lng1: number, lat2: number, lng2: number)
   const dLng = ((lng2 - lng1) * Math.PI) / 180;
   const a = Math.sin(dLat / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin(dLng / 2) ** 2;
   return 2 * earth * Math.asin(Math.min(1, Math.sqrt(a)));
+}
+
+function emitSnapshot() {
+  const snapshot: TripOdometerSnapshot | null = memory
+    ? {
+        orderId: memory.orderId,
+        meters: Math.round(memory.meters),
+        points: memory.points.map((point) => ({ ...point }))
+      }
+    : null;
+  for (const listener of listeners) {
+    try {
+      listener(snapshot);
+    } catch {
+      /* ignore listener errors */
+    }
+  }
 }
 
 async function ensureLoaded() {
@@ -84,6 +110,7 @@ export function beginTripOdometer(orderId: string, fix?: { lat: number; lng: num
       points: fix ? [{ lat: fix.lat, lng: fix.lng, at: now }] : []
     };
     await persist();
+    emitSnapshot();
   });
 }
 
@@ -98,12 +125,14 @@ export function noteTripMovement(orderId: string, lat: number, lng: number, at =
     if (!memory || memory.orderId !== orderId) {
       memory = { orderId, meters: 0, lastLat: lat, lastLng: lng, lastAt: at, points: [{ lat, lng, at }] };
       await persist();
+      emitSnapshot();
       return;
     }
     if (!Array.isArray(memory.points)) memory = { ...memory, points: [] };
     if (memory.lastLat == null || memory.lastLng == null) {
       memory = { ...memory, lastLat: lat, lastLng: lng, lastAt: at, points: [...memory.points, { lat, lng, at }] };
       await persist();
+      emitSnapshot();
       return;
     }
     const meters = haversineMeters(memory.lastLat, memory.lastLng, lat, lng);
@@ -120,6 +149,7 @@ export function noteTripMovement(orderId: string, lat: number, lng: number, at =
       points: points.length > MAX_PATH_POINTS ? thinPath(points) : points
     };
     await persist();
+    emitSnapshot();
   });
 }
 
@@ -146,5 +176,18 @@ export function clearTripOdometer(orderId: string) {
     if (memory?.orderId !== orderId) return;
     memory = null;
     await persist();
+    emitSnapshot();
   });
+}
+
+/** اشتراك فوري بتحديثات العداد (لكيلومتراج الرحلة الحي). */
+export function subscribeTripOdometer(listener: TripOdometerListener): () => void {
+  listeners.add(listener);
+  void enqueue(async () => {
+    await ensureLoaded();
+    emitSnapshot();
+  });
+  return () => {
+    listeners.delete(listener);
+  };
 }

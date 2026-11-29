@@ -2124,9 +2124,10 @@ export const ordersService = {
         reported != null && Number.isFinite(reported) && reported >= 0 && reported <= 200_000
           ? Math.round(reported)
           : 0;
-      // فضّل مسافة OSRM/المسار المطابق؛ عدّاد الجهاز احتياط فقط عند فشل المطابقة
+      // فضّل مسافة OSRM المنطقية؛ وإلا عدّاد/أثر الجهاز
       precomputedTripMeters =
         snapped.meters > 0 ? snapped.meters : deviceMeters > 0 ? deviceMeters : snapped.meters;
+      // للعرض: مسار OSRM فقط إن وُجد؛ وإلا مسار GPS الحقيقي الذي سلكه الكابتن
       snappedPathPoints = snapped.snappedPoints;
     }
 
@@ -2258,16 +2259,15 @@ export const ordersService = {
     scheduleDriverDebtWorkSync(result.driverId);
     if (result.driverId) {
       rememberTelegramTrip(result.driverId, null);
-      // فضّل المسار المطابق للطرق للعرض؛ وإلا مسار الجهاز الخام
-      if (snappedPathPoints && snappedPathPoints.length >= 2) {
+      // للعرض: مسار GPS الذي سجّله الجهاز أولاً (يتجنب التفافات الوهمية من OSRM)،
+      // ومسار OSRM فقط إن لم يتوفر أثر جهاز كافٍ.
+      const devicePathPoints = point?.pathPoints?.filter(
+        (item) => Number.isFinite(item.lat) && Number.isFinite(item.lng)
+      );
+      if (devicePathPoints && devicePathPoints.length >= 2) {
+        await replaceOrderPathFromDevice(result.driverId, orderId, devicePathPoints);
+      } else if (snappedPathPoints && snappedPathPoints.length >= 2) {
         await replaceOrderPathFromDevice(result.driverId, orderId, snappedPathPoints);
-      } else {
-        const pathPoints = point?.pathPoints?.filter(
-          (item) => Number.isFinite(item.lat) && Number.isFinite(item.lng)
-        );
-        if (pathPoints && pathPoints.length >= 2) {
-          await replaceOrderPathFromDevice(result.driverId, orderId, pathPoints);
-        }
       }
     }
     const promoAmount = toNum(result.discountAmount ?? 0);

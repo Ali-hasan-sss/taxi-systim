@@ -176,6 +176,29 @@ async function osrmRouteThrough(points: RoadLatLng[], baseUrl: string): Promise<
   return { points: geometry, distanceMeters: Math.round(distanceMeters) };
 }
 
+function pathHaversineMeters(points: RoadLatLng[]): number {
+  let total = 0;
+  for (let i = 1; i < points.length; i += 1) {
+    const a = points[i - 1]!;
+    const b = points[i]!;
+    total += approxMeters(a.lat, a.lng, b.lat, b.lng);
+  }
+  return Math.round(total);
+}
+
+/**
+ * يرفض نتائج OSRM التي تضخّم المسافة بوضوح (التفافات/دوران وهمي بسبب اهتزاز GPS
+ * على طرق مزدوجة أو دوارات).
+ */
+function isPlausibleRoadSnap(snapped: RoadSnapResult, gpsMeters: number): boolean {
+  if (!(snapped.distanceMeters > 0) || snapped.points.length < 2) return false;
+  if (!(gpsMeters > 0)) return true;
+  // على الطرق الحقيقية OSRM أطول قليلاً من خط GPS؛ > ~35% غالباً التفاف مصطنع
+  if (gpsMeters >= 150 && snapped.distanceMeters > gpsMeters * 1.35) return false;
+  if (gpsMeters >= 150 && snapped.distanceMeters - gpsMeters > 2_500) return false;
+  return true;
+}
+
 /**
  * يُرجع مسارًا مطابقًا للطرق ومسافة الطريق بالمتر، أو null إن تعذّر الاتصال/المطابقة.
  */
@@ -185,11 +208,23 @@ export async function snapTripToRoads(points: RoadLatLng[]): Promise<RoadSnapRes
   const clean = dedupeNear(points);
   if (clean.length < 2) return null;
 
-  // نقطتان أو أثر متناثر: التوجيه عبر الطرق أفضل من المطابقة
+  const gpsMeters = pathHaversineMeters(clean);
+
+  // نقطتان أو أثر متناثر جداً: التوجيه عبر الطرق
   if (clean.length <= 4) {
-    return (await osrmRouteThrough(clean, baseUrl)) ?? (await osrmMatch(clean, baseUrl));
+    const routed = await osrmRouteThrough(clean, baseUrl);
+    if (routed && isPlausibleRoadSnap(routed, gpsMeters)) return routed;
+    const matched = await osrmMatch(clean, baseUrl);
+    if (matched && isPlausibleRoadSnap(matched, gpsMeters)) return matched;
+    return null;
   }
 
-  // أثر أغنى: المطابقة أولًا ثم التوجيه كاحتياط
-  return (await osrmMatch(clean, baseUrl)) ?? (await osrmRouteThrough(clean, baseUrl));
+  // أثر أغنى: المطابقة فقط — routeThrough عبر نقاط GPS يسبب غالباً ذهاباً لدوار ثم عودة
+  const matched = await osrmMatch(clean, baseUrl);
+  if (matched && isPlausibleRoadSnap(matched, gpsMeters)) return matched;
+
+  // احتياط مقيّد: التوجيه فقط إن بقي منطقياً مقابل مسافة GPS
+  const routed = await osrmRouteThrough(clean, baseUrl);
+  if (routed && isPlausibleRoadSnap(routed, gpsMeters)) return routed;
+  return null;
 }

@@ -503,6 +503,28 @@ export async function fetchDriverProfile(accessToken: string): Promise<DriverPro
   return res.json() as Promise<DriverProfile>;
 }
 
+export type DriverDistanceFareQuote = {
+  minFare: number;
+  per100mFare: number;
+  includedMeters: number;
+  stepMeters: number;
+};
+
+export async function fetchDriverDistanceFareQuote(
+  accessToken: string
+): Promise<DriverDistanceFareQuote> {
+  const res = await driverFetchWithRefresh(
+    `/orders/driver/distance-fare-quote?t=${Date.now()}`,
+    { cache: "no-store" },
+    accessToken
+  );
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { message?: string };
+    throw new Error(body.message ?? "تعذر تحميل تسعيرة المسافة");
+  }
+  return res.json() as Promise<DriverDistanceFareQuote>;
+}
+
 export interface DriverOrderRoomResponse {
   inProgress: DriverOrderRow | null;
   pending: DriverOrderRow[];

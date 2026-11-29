@@ -26,6 +26,11 @@ import {
   notifyTelegramDriverArrived,
   notifyTelegramInvoice
 } from "../telegram/telegram-notify";
+import { getTelegramFareQuote } from "../telegram/telegram.service";
+import {
+  DISTANCE_FARE_INCLUDED_METERS,
+  DISTANCE_FARE_STEP_METERS
+} from "@taxi/config";
 import {
   dispatchNewPendingOrderToDrivers,
   emitDriverClaimedOrder,
@@ -160,6 +165,21 @@ export const ordersController = {
     try {
       const stats = await ordersService.orderStatsForDriver(req.auth!.userId);
       res.json(stats);
+    } catch (e) {
+      next(e);
+    }
+  },
+
+  /** تسعيرة المسافة للكيلومتراج الحي عند الكابتن */
+  async driverDistanceFareQuote(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const quote = await getTelegramFareQuote();
+      res.json({
+        minFare: quote.minFare,
+        per100mFare: quote.per100mFare,
+        includedMeters: DISTANCE_FARE_INCLUDED_METERS,
+        stepMeters: DISTANCE_FARE_STEP_METERS
+      });
     } catch (e) {
       next(e);
     }

@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { io, type Socket } from "socket.io-client";
 import { PanelRightOpen, Search, X } from "lucide-react";
@@ -103,6 +103,12 @@ function vehicleConditionLabel(condition?: string | null): string {
 
 export default function DriversDistributionPage() {
   const router = useRouter();
+  const driversRef = useRef<AdminLiveDriver[]>([]);
+  const debouncedSearchRef = useRef("");
+  const lastUnknownDriverRefreshAtRef = useRef(0);
+  const lastPresenceRefreshAtRef = useRef(0);
+  const lastDriversFetchAtRef = useRef(0);
+  const driversRefreshInFlightRef = useRef(false);
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [drivers, setDrivers] = useState<AdminLiveDriver[]>([]);
   const [summary, setSummary] = useState<LiveDriverSummary>(EMPTY_SUMMARY);
@@ -140,6 +146,14 @@ export default function DriversDistributionPage() {
   }, [search]);
 
   useEffect(() => {
+    debouncedSearchRef.current = debouncedSearch;
+  }, [debouncedSearch]);
+
+  useEffect(() => {
+    driversRef.current = drivers;
+  }, [drivers]);
+
+  useEffect(() => {
     const raw = localStorage.getItem("taxi_admin_session");
     if (!raw) {
       router.replace("/login");
@@ -173,6 +187,12 @@ export default function DriversDistributionPage() {
   const loadDrivers = useCallback(
     async (mode: "initial" | "refresh" = "initial") => {
       if (!accessToken) return;
+      if (driversRefreshInFlightRef.current) return;
+      const now = Date.now();
+      if (mode === "refresh" && now - lastDriversFetchAtRef.current < 5_000) return;
+      if (mode === "initial" && now - lastDriversFetchAtRef.current < 1_500) return;
+      lastDriversFetchAtRef.current = now;
+      driversRefreshInFlightRef.current = true;
 
       if (mode === "initial") setLoading(true);
       else setRefreshing(true);
@@ -209,6 +229,7 @@ export default function DriversDistributionPage() {
         }
         setError(message);
       } finally {
+        driversRefreshInFlightRef.current = false;
         setLoading(false);
         setRefreshing(false);
       }
@@ -226,12 +247,12 @@ export default function DriversDistributionPage() {
     void loadDrivers("initial");
   }, [accessToken, loadDrivers]);
 
-  // احتياطي للتتبع المباشر حتى لو انقطع الـ socket مؤقتًا
+  // احتياطي خفيف للتتبع إن انقطع الـ socket — المواقع تأتي عادة عبر السوكيت
   useEffect(() => {
     if (!accessToken || !liveTracking) return;
     const timer = window.setInterval(() => {
       void loadDrivers("refresh");
-    }, 8000);
+    }, 30_000);
     return () => window.clearInterval(timer);
   }, [accessToken, liveTracking, loadDrivers]);
 
@@ -280,14 +301,23 @@ export default function DriversDistributionPage() {
     }) => {
       if (typeof payload.driverId !== "string" || !payload.driverId) return;
 
-      let found = false;
-      let mapCountDelta = 0;
+      // لا تعتمد على found داخل setState — يسبب قصف /drivers/live في React 18/19
+      const existing = driversRef.current.find((driver) => driver.driverId === payload.driverId);
+      if (!existing) {
+        if (debouncedSearchRef.current) return;
+        const now = Date.now();
+        if (now - lastUnknownDriverRefreshAtRef.current < 15_000) return;
+        lastUnknownDriverRefreshAtRef.current = now;
+        void loadDrivers("refresh");
+        return;
+      }
+
       const locationAt = typeof payload.at === "number" && Number.isFinite(payload.at) ? payload.at : Date.now();
+      let mapCountDelta = 0;
 
       setDrivers((current) =>
         current.map((driver) => {
           if (driver.driverId !== payload.driverId) return driver;
-          found = true;
           if ((driver.locationAt ?? 0) > locationAt) return driver;
 
           const nextLat =
@@ -312,17 +342,15 @@ export default function DriversDistributionPage() {
         })
       );
 
-      if (!found) {
-        void loadDrivers("refresh");
-        return;
-      }
-
       if (mapCountDelta > 0) {
         setSummary((current) => ({ ...current, driversOnMap: current.driversOnMap + mapCountDelta }));
       }
     };
 
     const refreshOnPresenceChange = () => {
+      const now = Date.now();
+      if (now - lastPresenceRefreshAtRef.current < 5_000) return;
+      lastPresenceRefreshAtRef.current = now;
       void loadDrivers("refresh");
     };
 

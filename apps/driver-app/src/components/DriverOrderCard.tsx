@@ -120,7 +120,8 @@ export function DriverOrderCard({
   variant = "default",
   layout = "full",
   takenHighlight = false,
-  revealCustomerPhone = true
+  revealCustomerPhone = true,
+  fillScreen = false
 }: {
   item: DriverOrderRow;
   footer?: ReactNode;
@@ -133,6 +134,8 @@ export function DriverOrderCard({
   takenHighlight?: boolean;
   /** قبل إبلاغ الوصول يُخفى رقم الزبون عن السائق. */
   revealCustomerPhone?: boolean;
+  /** طلب نشط بملء الشاشة: هوامش أقل ومساحة أوضح للمحتوى */
+  fillScreen?: boolean;
 }) {
   const { theme } = useTheme();
   const [routeModalOpen, setRouteModalOpen] = useState(false);
@@ -170,6 +173,12 @@ export function DriverOrderCard({
       shadowOpacity: 0.08,
       shadowRadius: 14,
       elevation: 5
+    },
+    cardFill: {
+      borderRadius: 16,
+      padding: 18,
+      marginBottom: 0,
+      flexGrow: 1
     },
     cardTaken: {
       borderWidth: 2,
@@ -437,7 +446,7 @@ export function DriverOrderCard({
   }
 
   return (
-    <View style={[styles.card, takenHighlight && styles.cardTaken]}>
+    <View style={[styles.card, fillScreen && styles.cardFill, takenHighlight && styles.cardTaken]}>
       <View style={styles.cardTop}>
         <Text style={[styles.statusPill, pillColors]}>
           {STATUS_AR[item.status] ?? item.status}

@@ -129,8 +129,10 @@ export default function DriversDistributionScreen() {
   const coordinatorIdRef = useRef<string | null>(null);
   const socketRef = useRef<Socket | null>(null);
   const debouncedSearchRef = useRef("");
+  const driversRef = useRef<LiveDriverDto[]>([]);
   const lastUnknownDriverRefreshAtRef = useRef(0);
   const lastPresenceRefreshAtRef = useRef(0);
+  const lastDriversFetchAtRef = useRef(0);
   const driversRefreshInFlightRef = useRef(false);
 
   const [drivers, setDrivers] = useState<LiveDriverDto[]>([]);
@@ -581,24 +583,32 @@ export default function DriversDistributionScreen() {
   }, [debouncedSearch]);
 
   useEffect(() => {
+    driversRef.current = drivers;
+  }, [drivers]);
+
+  useEffect(() => {
     coordinatorIdRef.current = coordinatorId;
   }, [coordinatorId]);
 
   const loadDrivers = useCallback(
     async (mode: "initial" | "refresh" = "initial") => {
-      if (mode === "refresh" && driversRefreshInFlightRef.current) return;
+      if (driversRefreshInFlightRef.current) return;
+      const now = Date.now();
+      // خنق صارم: حتى مع أخطاء React لا نسمح بقصف /drivers/live
+      if (mode === "refresh" && now - lastDriversFetchAtRef.current < 5_000) return;
+      if (mode === "initial" && now - lastDriversFetchAtRef.current < 1_500) return;
+      lastDriversFetchAtRef.current = now;
+      driversRefreshInFlightRef.current = true;
       const currentRequest = ++requestSeq.current;
       const session = await getSession();
       if (!session?.accessToken) {
+        driversRefreshInFlightRef.current = false;
         router.replace("/login");
         return;
       }
 
       if (mode === "initial") setLoading(true);
-      else {
-        driversRefreshInFlightRef.current = true;
-        setRefreshing(true);
-      }
+      else setRefreshing(true);
       setError(null);
 
       try {
@@ -653,14 +663,14 @@ export default function DriversDistributionScreen() {
           router.replace("/login");
         }
       } finally {
-        if (mode === "refresh") driversRefreshInFlightRef.current = false;
+        driversRefreshInFlightRef.current = false;
         if (currentRequest === requestSeq.current) {
           setLoading(false);
           setRefreshing(false);
         }
       }
     },
-    [debouncedSearch, router]
+    [debouncedSearch]
   );
 
   useFocusEffect(
@@ -733,14 +743,23 @@ export default function DriversDistributionScreen() {
     }) => {
       if (typeof payload.driverId !== "string" || !payload.driverId) return;
 
-      let found = false;
-      let mapCountDelta = 0;
+      // مهم: لا تعتمد على found داخل setState — في React 19 قد يُنفَّذ لاحقاً فيُستدعى refresh دائماً
+      const existing = driversRef.current.find((driver) => driver.driverId === payload.driverId);
+      if (!existing) {
+        if (debouncedSearchRef.current) return;
+        const now = Date.now();
+        if (now - lastUnknownDriverRefreshAtRef.current < 15_000) return;
+        lastUnknownDriverRefreshAtRef.current = now;
+        void loadDrivers("refresh");
+        return;
+      }
+
       const locationAt = typeof payload.at === "number" && Number.isFinite(payload.at) ? payload.at : Date.now();
+      let mapCountDelta = 0;
 
       setDrivers((current) =>
         current.map((driver) => {
           if (driver.driverId !== payload.driverId) return driver;
-          found = true;
           if ((driver.locationAt ?? 0) > locationAt) return driver;
 
           const nextLat =
@@ -769,16 +788,6 @@ export default function DriversDistributionScreen() {
         })
       );
 
-      if (!found) {
-        // أثناء البحث السائق خارج النتائج عمداً — لا تعِد تحميل /drivers/live مع كل نقطة GPS
-        if (debouncedSearchRef.current) return;
-        const now = Date.now();
-        // بدون خنق: كل سائق غير معروف يبث موقعه ~كل ثانيتين يضرب الـ API → 429 عند إنشاء طلب
-        if (now - lastUnknownDriverRefreshAtRef.current < 12_000) return;
-        lastUnknownDriverRefreshAtRef.current = now;
-        void loadDrivers("refresh");
-        return;
-      }
       if (mapCountDelta > 0) {
         setSummary((current) => ({ ...current, driversOnMap: current.driversOnMap + mapCountDelta }));
       }

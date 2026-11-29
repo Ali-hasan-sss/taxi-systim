@@ -83,3 +83,10 @@ export const orderMutationRateLimit = createJsonRateLimiter({
   limit: Number(process.env.ORDER_MUTATION_RATE_LIMIT_PER_MIN ?? 240),
   message: "طلبات تعديل الطلبات كثيرة جدًا، حاول بعد قليل."
 });
+
+/** حماية من قصف خريطة السائقين الحية (منسق/إدارة) */
+export const driversLiveRateLimit = createJsonRateLimiter({
+  windowMs: 60_000,
+  limit: Number(process.env.DRIVERS_LIVE_RATE_LIMIT_PER_MIN ?? 40),
+  message: "تحديث مواقع السائقين متكرر جدًا، انتظر قليلاً."
+});

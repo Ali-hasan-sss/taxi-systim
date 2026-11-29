@@ -156,11 +156,15 @@ export async function measureAndSnapTripPath(
 
   const snapped = await snapTripToRoads(track.map((p) => ({ lat: p.lat, lng: p.lng })));
   if (!snapped) {
+    // بلا مطابقة موثوقة: المسافة من أثر GPS، والهندسة تُعرض من مسار الجهاز لاحقاً
     return { meters: haversine, snappedPoints: null };
   }
-  // مسافة الطرق هي المرجع عند نجاح OSRM؛ لا نرفعها بـ Math.max مع هافرساين مضخّم
+  // مسافة الطرق عند نجاح مطابقة منطقية فقط
   return {
     meters: snapped.distanceMeters,
-    snappedPoints: snapped.points
+    // لا نستبدل عرض المسار بهندسة OSRM إن كانت أطول بكثير من أثر الجهاز
+    // (التفافات وهمية على الدوارات) — نُبقي المسافة ونترك مسار GPS للعرض
+    snappedPoints:
+      haversine > 0 && snapped.distanceMeters > haversine * 1.2 ? null : snapped.points
   };
 }

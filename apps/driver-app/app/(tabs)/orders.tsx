@@ -16,6 +16,7 @@ import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context"
 import { DriverOrdersSkeleton } from "../../src/components/driver-skeletons";
 import { DriverTabScreen } from "../../src/components/DriverScreenBackground";
 import { DriverOrderCard } from "../../src/components/DriverOrderCard";
+import { LiveTripMeter } from "../../src/components/LiveTripMeter";
 import { useDriverSocket } from "../../src/driver-socket-context";
 import {
   type DriverOrderRow,
@@ -631,10 +632,22 @@ export default function DriverOrdersTab() {
       paddingHorizontal: 20,
       alignItems: "stretch" as const
     },
+    /** طلب نشط: ملء الشاشة بدون عنوان الغرفة وزر التحديث */
+    listActive: {
+      flexGrow: 1,
+      paddingHorizontal: 12,
+      paddingTop: 6,
+      alignItems: "stretch" as const
+    },
     emptyList: {
       flexGrow: 1,
       paddingHorizontal: 20,
       alignItems: "stretch" as const
+    },
+    activeErrorBanner: {
+      paddingHorizontal: 16,
+      paddingTop: 6,
+      paddingBottom: 2
     },
     empty: {
       color: t.colors.textMuted,
@@ -866,23 +879,31 @@ export default function DriverOrdersTab() {
   }
 
   const data = inProgress ? [inProgress] : pending;
+  const activeOrderMode = !!inProgress;
 
   return (
     <DriverTabScreen>
     <SafeAreaView style={styles.safe} edges={["left", "right"]}>
-        <View style={styles.header}>
-          {connectionStatusRow}
-          <Text style={styles.title}>غرفة الطلبات</Text>
-         
-          {!isOnline ? (
-            <Text style={styles.offlineHint}>
-              {workBlocked
-                ? workBlockMessage ?? "تم إيقافك عن العمل بسبب تجاوز المبلغ المترتب. سدّد لتعود للعمل."
-                : "فعّل بدء العمل من القائمة لاستلام الطلبات."}
-            </Text>
-          ) : null}
-          {error ? <Text style={styles.error}>{error}</Text> : null}
-        </View>
+        {activeOrderMode ? (
+          error ? (
+            <View style={styles.activeErrorBanner}>
+              <Text style={styles.error}>{error}</Text>
+            </View>
+          ) : null
+        ) : (
+          <View style={styles.header}>
+            {connectionStatusRow}
+            <Text style={styles.title}>غرفة الطلبات</Text>
+            {!isOnline ? (
+              <Text style={styles.offlineHint}>
+                {workBlocked
+                  ? workBlockMessage ?? "تم إيقافك عن العمل بسبب تجاوز المبلغ المترتب. سدّد لتعود للعمل."
+                  : "فعّل بدء العمل من القائمة لاستلام الطلبات."}
+              </Text>
+            ) : null}
+            {error ? <Text style={styles.error}>{error}</Text> : null}
+          </View>
+        )}
 
         <FlatList
           data={data}
@@ -899,6 +920,7 @@ export default function DriverOrdersTab() {
               return (
                 <DriverOrderCard
                   item={item}
+                  fillScreen
                   revealCustomerPhone={arrived}
                   footer={
                     <View style={styles.inProgressActions}>
@@ -952,10 +974,13 @@ export default function DriverOrdersTab() {
               );
             }
             if (item.status === "STARTED") {
+              const showLiveMeter = item.source === "TELEGRAM" || item.distanceFare === true;
               return (
                 <DriverOrderCard
                   item={item}
+                  fillScreen
                   revealCustomerPhone={!!item.driverAtCustomerNotifiedAt}
+                  afterAmountRow={showLiveMeter ? <LiveTripMeter orderId={item.id} /> : null}
                   footer={
                     <View style={styles.footerRow}>
                       {chatBtn(item.id)}
@@ -975,7 +1000,7 @@ export default function DriverOrdersTab() {
                 />
               );
             }
-            return <DriverOrderCard item={item} />;
+            return <DriverOrderCard item={item} fillScreen />;
           }
           return (
             <DriverOrderCard
@@ -1016,14 +1041,18 @@ export default function DriverOrdersTab() {
           contentContainerStyle={
             data.length === 0
               ? [styles.emptyList, { paddingBottom: listBottomPad }]
-              : [styles.list, { paddingBottom: listBottomPad }]
+              : activeOrderMode
+                ? [styles.listActive, { paddingBottom: listBottomPad }]
+                : [styles.list, { paddingBottom: listBottomPad }]
           }
           refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={() => void loadRoom(true)}
-              {...themedRefreshProps(theme)}
-            />
+            activeOrderMode ? undefined : (
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={() => void loadRoom(true)}
+                {...themedRefreshProps(theme)}
+              />
+            )
           }
           ListEmptyComponent={
             isOnline ? (
