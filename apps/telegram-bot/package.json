@@ -5,6 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "node --watch src/index.mjs",
-    "start": "node src/index.mjs"
+    "start": "node src/index.mjs",
+    "places:sync": "node scripts/sync-tartous-places.mjs auto",
+    "places:sync:google": "node scripts/sync-tartous-places.mjs google",
+    "places:sync:osm": "node scripts/sync-tartous-places.mjs osm"
   }
 }

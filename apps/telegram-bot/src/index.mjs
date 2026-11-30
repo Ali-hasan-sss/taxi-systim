@@ -1,6 +1,29 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  buildCourtesyReply,
+  buildLocalReply,
+  buildWelcomeReply,
+  extractLocalFields,
+  extractPhoneDigits,
+  interpretTaxiMessage,
+  isAbortDraftRequest,
+  isBroadAreaPlace,
+  isCancelOrderRequest,
+  isGreetingText,
+  isKeepOrderRequest,
+  isTelegramAiEnabled,
+  isTelegramNumberPhrase,
+  isThanksText,
+  isUseSavedPhonePhrase,
+  localFieldsUseful,
+  mergeFields,
+  pushAiHistory,
+  shouldPreferLocalReply,
+  toWesternDigits
+} from "./ai.mjs";
+import { learnFromConfirmedOrder, resolvePlaceLabel, resolvePlaceLabelLive } from "./place-memory.mjs";
 
 function loadEnvFile(file) {
   if (!fs.existsSync(file)) return;
@@ -32,12 +55,30 @@ const apiBase = (process.env.API_BASE_URL ?? "http://localhost:4000/api").replac
 
 const CURRENT = "📍 لموقعي هاد";
 const OTHER = "📌 لموقع تاني";
+const DEFAULT_DROPOFF = "......";
 const CANCEL = "❌ إلغاء";
 const USE_MY_NUMBER = "📱 رقمي على تيليغرام";
 const NO_NOTES = "⏭ بدون ملاحظة";
 const CONFIRM = "✅ أكّد الطلب";
 
 const drafts = new Map();
+/** ذاكرة خفيفة للزبون بعد إرسال الطلب */
+const customerMemory = new Map();
+
+function rememberCustomer(chatId, patch) {
+  const prev = customerMemory.get(String(chatId)) || {};
+  customerMemory.set(String(chatId), { ...prev, ...patch, updatedAt: Date.now() });
+}
+
+function getCustomerMemory(chatId) {
+  return customerMemory.get(String(chatId)) || null;
+}
+
+function draftIsActive(draft) {
+  if (!draft) return false;
+  if (draft.step === "confirm") return true;
+  return Boolean(draft.phone || draft.pickup || draft.dropoff || draft.notesSettled);
+}
 
 function displayName(user) {
   const name = [user?.first_name, user?.last_name].filter(Boolean).join(" ").trim();
@@ -63,10 +104,17 @@ const otherPlaceKeyboard = keyboard(
   [[btn("🗺️ حدد من الخريطة", { request_location: true, style: "primary" })], [btn(CANCEL, { style: "danger" })]],
   { typing: true, placeholder: "أو اكتب المكان هون" }
 );
-const phoneKeyboard = keyboard(
-  [[btn(USE_MY_NUMBER, { request_contact: true, style: "primary" })], [btn(CANCEL, { style: "danger" })]],
-  { typing: true, placeholder: "اكتب الرقم كامل" }
-);
+function phoneKeyboardFor(memory) {
+  const rows = [];
+  if (memory?.phone) {
+    rows.push([btn(`📱 رقمي السابق ${memory.phone}`, { style: "primary" })]);
+  }
+  rows.push([btn(USE_MY_NUMBER, { request_contact: true, style: "primary" })]);
+  rows.push([btn(CANCEL, { style: "danger" })]);
+  return keyboard(rows, { typing: true, placeholder: "أو اكتب رقم تاني" });
+}
+
+const phoneKeyboard = phoneKeyboardFor(null);
 const notesKeyboard = keyboard(
   [[btn(NO_NOTES)], [btn(CANCEL, { style: "danger" })]],
   { typing: true, placeholder: "اكتب ملاحظتك إذا في" }
@@ -91,6 +139,475 @@ function isCancel(text) {
   return text === CANCEL || text === "إلغاء" || text === "/cancel";
 }
 
+function isReservedBotText(text) {
+  return (
+    !text ||
+    text.startsWith("/") ||
+    text === CURRENT ||
+    text === OTHER ||
+    text === CANCEL ||
+    text === USE_MY_NUMBER ||
+    text === NO_NOTES ||
+    text === CONFIRM ||
+    text === "🗺️ حدد من الخريطة" ||
+    text === "طلب سيارة لموقعي الحالي" ||
+    text === "طلب سيارة لموقع آخر" ||
+    text === "استخدام رقمي الحالي" ||
+    text === "بدون ملاحظات" ||
+    text === "إلغاء"
+  );
+}
+
+function effectiveDropoff(draft) {
+  const value = String(draft?.dropoff ?? "").trim();
+  return value.length >= 2 ? value : DEFAULT_DROPOFF;
+}
+
+function keyboardForDraft(draft, chatId) {
+  if (!draft?.phone) return phoneKeyboardFor(chatId != null ? getCustomerMemory(chatId) : null);
+  if (unresolvedPlace(draft.pickup)) return otherPlaceKeyboard;
+  if (draft.step === "pickup_detail" || (isBroadAreaPlace(draft.pickup) && !draft.pickupPrecise)) {
+    return typingKeyboard("وين بالضبط؟ معلم قريب");
+  }
+  if (draft.step === "confirm") return confirmKeyboard;
+  if (draft.notes === undefined && draft.step === "notes") return notesKeyboard;
+  if (draft.pickup && draft.phone && (draft.pickupPrecise || !isBroadAreaPlace(draft.pickup))) {
+    return confirmKeyboard;
+  }
+  return notesKeyboard;
+}
+
+function isSavedPhoneButton(text, memory) {
+  if (!memory?.phone || !text) return false;
+  return text.includes(memory.phone) && /رقم(?:ي)?\s*السابق|استخدم/u.test(text);
+}
+
+function applyAiFields(draft, fields, westernDigitsFn, memory = null) {
+  let changed = false;
+  if (fields.useSavedPhone && memory?.phone && !draft.phone) {
+    draft.phone = memory.phone;
+    changed = true;
+  }
+  if (fields.phone && fields.phone !== "USE_SAVED") {
+    const digits = extractPhoneDigits(fields.phone, westernDigitsFn);
+    if (digits.length >= 8 && digits.length <= 15) {
+      draft.phone = digits;
+      changed = true;
+    }
+  }
+  if (fields.pickup && fields.pickup.length >= 2) {
+    draft.pickup = resolvePlaceLabel(fields.pickup.slice(0, 300));
+    // نص يدوي بدون إحداثيات خريطة
+    if (!Number.isFinite(draft.pickupLat) || !Number.isFinite(draft.pickupLng)) {
+      draft.pickupLat = undefined;
+      draft.pickupLng = undefined;
+    }
+    changed = true;
+  }
+  if (fields.dropoff && fields.dropoff.length >= 2) {
+    draft.dropoff = resolvePlaceLabel(fields.dropoff.slice(0, 300));
+    changed = true;
+  }
+  if (fields.skipNotes) {
+    draft.notes = undefined;
+    draft.notesSettled = true;
+    changed = true;
+  } else if (fields.notes) {
+    draft.notes = fields.notes.slice(0, 2000);
+    draft.notesSettled = true;
+    changed = true;
+  }
+  return changed;
+}
+
+function placesOverlap(a, b) {
+  const x = String(a ?? "")
+    .replace(/\s*\([^)]*\)\s*$/u, "")
+    .trim();
+  const y = String(b ?? "")
+    .replace(/\s*\([^)]*\)\s*$/u, "")
+    .trim();
+  if (!x || !y) return false;
+  return x === y || x.includes(y) || y.includes(x);
+}
+
+function syncDraftStep(draft) {
+  if (!draft.phone) {
+    draft.step = "phone";
+    return;
+  }
+  if (unresolvedPlace(draft.pickup)) {
+    draft.step = "pickup";
+    return;
+  }
+  // حي/مدينة عامة → لازم تفاصيل أدق
+  if (isBroadAreaPlace(draft.pickup) && !draft.pickupPrecise) {
+    draft.step = "pickup_detail";
+    return;
+  }
+  // الوجهة اختيارية — ما منوقف عندها
+  if (!draft.notesSettled && draft.notes === undefined && draft.step !== "confirm") {
+    draft.step = "notes";
+    return;
+  }
+  draft.step = "confirm";
+}
+
+function draftReadyForConfirm(draft) {
+  return Boolean(
+    draft.phone &&
+      !unresolvedPlace(draft.pickup) &&
+      (draft.pickupPrecise || !isBroadAreaPlace(draft.pickup))
+  );
+}
+
+function askPickupDetail(chatId, draft) {
+  draft.step = "pickup_detail";
+  draft.waitingPickupDetail = true;
+  drafts.set(chatId, draft);
+  return say(
+    chatId,
+    `📍 تمام، الانطلاق <b>${esc(draft.pickup)}</b>\nوين بالضبط؟ اكتب معلم قريب (جامع، دوار، محل، بناء…).`,
+    typingKeyboard("مثال: جنب جامع التقوى")
+  );
+}
+
+function isExplicitConfirmText(text) {
+  const t = text.trim().toLowerCase();
+  return /^(✅\s*)?(أك[ّ']?د(\s*الطلب)?|اكد(\s*الطلب)?|تمام|أرسل|ارسل|نعم|اوك|أوك|اوكي|أوكي|ok|okay|متأكد|متاكد|موافق|يب|يبى|يلا)(\s+.*)?$/u.test(
+    t
+  );
+}
+
+async function cancelLatestOrder(chatId) {
+  const res = await officeFetch("/telegram/orders/cancel-latest", {
+    method: "POST",
+    body: JSON.stringify({ chatId: String(chatId) })
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.message || "ما قدرنا نلغي الطلب");
+  return body;
+}
+
+async function finalizeConfirmedOrder(chatId, draft) {
+  try {
+    if (unresolvedPlace(draft.pickup)) {
+      await say(chatId, "مكان الانطلاق غير محدد. أعد إرسال الموقع.", confirmKeyboard);
+      return;
+    }
+    const created = await submitOrder({
+      customerName: draft.customerName,
+      customerPhone: draft.phone ?? "",
+      pickupAddress: draft.pickup,
+      pickupLat: draft.pickupLat,
+      pickupLng: draft.pickupLng,
+      dropoffAddress: effectiveDropoff(draft),
+      notes: noteLine(draft),
+      telegramChatId: String(chatId)
+    });
+    drafts.delete(chatId);
+    learnFromConfirmedOrder({
+      pickup: created.pickupAddress,
+      dropoff: created.dropoffAddress
+    });
+    rememberCustomer(chatId, {
+      customerName: draft.customerName,
+      phone: draft.phone,
+      username: draft.username,
+      lastPickup: created.pickupAddress,
+      lastDropoff: created.dropoffAddress,
+      lastOrderAt: Date.now(),
+      awaitingFeedback: true
+    });
+    await say(
+      chatId,
+      [
+        "✅ <b>تم إرسال الطلب للسائقين</b>",
+        `📍 <b>من:</b> ${esc(created.pickupAddress)}`,
+        `🏁 <b>إلى:</b> ${esc(created.dropoffAddress)}`,
+        `💰 <b>أجرة أول 2 كم:</b> ${esc(money(created.amount))}`,
+        "المسافة الزيادة بتنحسب وقت التوصيل.",
+        "",
+        "شكرًا لثقتك بـ تاكسي برو 🚕 نتمنالك رحلة مريحة."
+      ].join("\n"),
+      menuKeyboard
+    );
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "تعذر إنشاء الطلب";
+    await say(chatId, `${reason}\nيمكنك المحاولة مرة أخرى أو الإلغاء.`, confirmKeyboard);
+  }
+}
+
+async function handleAiText(chatId, message, text) {
+  if (!isTelegramAiEnabled() || isReservedBotText(text) || message.location || message.contact) {
+    return false;
+  }
+
+  const memory = getCustomerMemory(chatId);
+  let draft = drafts.get(chatId);
+
+  // شكر / مجاملة: لا تفتح طلب جديد ولا تسأل عن الرقم
+  if ((isThanksText(text) || /^(عم\s*قلك\s*)?شكر/u.test(text.trim())) && !draftIsActive(draft)) {
+    if (draft && !draftIsActive(draft)) drafts.delete(chatId);
+    const reply = buildCourtesyReply(memory);
+    await say(chatId, reply, menuKeyboard);
+    if (memory?.awaitingFeedback) {
+      rememberCustomer(chatId, { awaitingFeedback: false });
+    }
+    return true;
+  }
+
+  // تحية: ترحيب دافئ باسم تاكسي برو
+  if (isGreetingText(text) && !draftIsActive(draft)) {
+    if (draft && !draftIsActive(draft)) drafts.delete(chatId);
+    const reply = buildWelcomeReply(displayName(message.from));
+    await say(chatId, reply, menuKeyboard);
+    return true;
+  }
+
+  // طلب استخدام رقم تيليغرام نصيًا
+  if (isTelegramNumberPhrase(text)) {
+    if (!draft) {
+      draft = {
+        step: "phone",
+        mode: "ai",
+        customerName: displayName(message.from),
+        username: message.from.username,
+        phone: memory?.phone,
+        aiHistory: []
+      };
+      drafts.set(chatId, draft);
+    }
+    if (memory?.phone && !draft.phone) {
+      draft.phone = memory.phone;
+      syncDraftStep(draft);
+      drafts.set(chatId, draft);
+      if (draftReadyForConfirm(draft)) {
+        await showConfirm(chatId, draft);
+        return true;
+      }
+      await say(chatId, `تمام، استخدمنا رقمك المحفوظ: ${esc(draft.phone)}`, keyboardForDraft(draft, chatId));
+      return true;
+    }
+    await say(
+      chatId,
+      memory?.phone
+        ? `تمام، فيك تضغط «رقمي السابق» أو «رقمي على تيليغرام» أو تكتب رقم تاني 📱`
+        : "تمام، اضغط زر «رقمي على تيليغرام» تحت ليوصّلنا رقمك مباشرة 📱",
+      phoneKeyboardFor(memory)
+    );
+    return true;
+  }
+
+  const createdNow = !draft;
+  if (!draft) {
+    draft = {
+      step: "start",
+      mode: "ai",
+      customerName: displayName(message.from),
+      username: message.from.username,
+      // لا نملأ الرقم المحفوظ تلقائيًا — نعرضه بزر «رقمي السابق» أو رقم تاني
+      aiHistory: []
+    };
+    drafts.set(chatId, draft);
+  }
+
+  // تأكيد نصي صريح أثناء خطوة التأكيد بدون انتظار النموذج
+  if (draft.step === "confirm" && isExplicitConfirmText(text) && draftReadyForConfirm(draft)) {
+    await finalizeConfirmedOrder(chatId, draft);
+    return true;
+  }
+
+  // الزبون ما بده يلغي
+  if (isKeepOrderRequest(text)) {
+    const reply = "تمام، الطلب بخير. إذا بدك شي تاني خبرني 🚕";
+    pushAiHistory(draft, text, reply);
+    drafts.set(chatId, draft);
+    await say(chatId, reply, draftReadyForConfirm(draft) ? confirmKeyboard : keyboardForDraft(draft, chatId));
+    return true;
+  }
+
+  // ما بدي روح / بطلت — إلغاء المسودة فقط
+  if (isAbortDraftRequest(text)) {
+    drafts.delete(chatId);
+    await showMenu(chatId, "تمام، لغينا المسودة. إذا بدك سيارة بعدين خبرنا 🚕");
+    return true;
+  }
+
+  // إلغاء طلب مُرسل / بلاه
+  if (isCancelOrderRequest(text)) {
+    try {
+      await cancelLatestOrder(chatId);
+      drafts.delete(chatId);
+      rememberCustomer(chatId, { lastOrderAt: null, awaitingFeedback: false });
+      await showMenu(chatId, "❌ <b>تم إلغاء الطلب</b>\nإذا بدك طلب جديد اختار من تحت.");
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : "ما قدرنا نلغي";
+      await say(chatId, `⚠️ ${esc(reason)}`, menuKeyboard);
+    }
+    return true;
+  }
+
+  // استخدام الرقم المحفوظ بزر / تمام / «رقمي نفسو بتعرفو»
+  if (
+    memory?.phone &&
+    !draft.phone &&
+    (isSavedPhoneButton(text, memory) ||
+      isUseSavedPhonePhrase(text) ||
+      (isExplicitConfirmText(text) && draft.pickup))
+  ) {
+    draft.phone = memory.phone;
+    const localPhoneMsg = extractLocalFields(text);
+    applyAiFields(draft, localPhoneMsg, toWesternDigits, memory);
+    syncDraftStep(draft);
+    drafts.set(chatId, draft);
+    if (draftReadyForConfirm(draft)) {
+      try {
+        draft.fareQuote = await fetchFareQuote();
+        draft.minFare = draft.fareQuote.minFare;
+      } catch {
+        draft.minFare = 150;
+      }
+      await showConfirm(chatId, draft);
+      return true;
+    }
+    await say(
+      chatId,
+      `تمام، رقمك ${esc(draft.phone)}${draft.pickup ? `\n📍 من: ${esc(draft.pickup)}` : "\n📍 من وين بدك السيارة؟"}`,
+      keyboardForDraft(draft, chatId)
+    );
+    return true;
+  }
+
+  const local = extractLocalFields(text);
+  const ai = await interpretTaxiMessage({
+    draft,
+    userText: text,
+    customerName: draft.customerName
+  });
+
+  if (!ai && !localFieldsUseful(local)) {
+    if (
+      createdNow &&
+      draft.step === "start" &&
+      !draft.phone &&
+      unresolvedPlace(draft.pickup) &&
+      !draft.dropoff
+    ) {
+      drafts.delete(chatId);
+    }
+    return false;
+  }
+
+  if (ai?.intent === "cancel_order") {
+    try {
+      await cancelLatestOrder(chatId);
+      drafts.delete(chatId);
+      rememberCustomer(chatId, { lastOrderAt: null, awaitingFeedback: false });
+      await showMenu(chatId, `❌ <b>تم إلغاء الطلب</b>\n${esc(ai.reply || "تم الإلغاء.")}`);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : "ما قدرنا نلغي";
+      await say(chatId, `⚠️ ${esc(reason)}`, menuKeyboard);
+    }
+    return true;
+  }
+
+  if (ai?.intent === "cancel") {
+    pushAiHistory(draft, text, ai.reply);
+    await showMenu(chatId, `❌ <b>انلغى الطلب</b>\n${esc(ai.reply)}`);
+    return true;
+  }
+
+  if (ai?.intent === "courtesy" && !draftIsActive(draft)) {
+    drafts.delete(chatId);
+    const reply = ai.reply || buildCourtesyReply(memory);
+    await say(chatId, esc(reply), menuKeyboard);
+    return true;
+  }
+
+  // تفاصيل أدق على حي عام (بعد ما يصير الرقم جاهز)
+  if (draft.phone && draft.pickup && (draft.waitingPickupDetail || draft.step === "pickup_detail")) {
+    const digits = toWesternDigits(text).replace(/\D/g, "");
+    const isPhoneOnly =
+      digits.length >= 8 && digits.length <= 15 && !/[A-Za-z\u0621-\u064A]/.test(text);
+    if (
+      !isPhoneOnly &&
+      text.length >= 2 &&
+      !isGreetingText(text) &&
+      !isCancelOrderRequest(text) &&
+      !isExplicitConfirmText(text)
+    ) {
+      const detail = text.slice(0, 200);
+      if (!String(draft.pickup).includes(detail)) {
+        draft.pickup = `${draft.pickup} — ${detail}`;
+      }
+      draft.pickupPrecise = true;
+      draft.waitingPickupDetail = false;
+    }
+  }
+
+  const merged = mergeFields(ai?.fields, local, draft);
+  if (merged.useSavedPhone && memory?.phone) {
+    merged.phone = memory.phone;
+  }
+  applyAiFields(draft, merged, toWesternDigits, memory);
+  if (draft.pickup && draft.dropoff && placesOverlap(draft.pickup, draft.dropoff)) {
+    draft.dropoff = undefined;
+  }
+  if (draft.pickup && !isBroadAreaPlace(draft.pickup)) {
+    draft.pickupPrecise = true;
+  }
+  syncDraftStep(draft);
+
+  const localReply = buildLocalReply(draft, memory);
+  const aiReply =
+    ai?.reply && ai.reply !== "تمام، كمّللي التفاصيل." ? ai.reply : null;
+  const replyText =
+    (aiReply && !shouldPreferLocalReply(aiReply, draft) ? aiReply : null) || localReply;
+
+  pushAiHistory(draft, text, replyText);
+  drafts.set(chatId, draft);
+
+  if (draft.step === "pickup_detail" && !draft.pickupPrecise) {
+    await askPickupDetail(chatId, draft);
+    return true;
+  }
+
+  const wantsConfirm =
+    ai?.intent === "confirm" ||
+    isExplicitConfirmText(text) ||
+    (draft.step === "confirm" && isExplicitConfirmText(text));
+
+  if (wantsConfirm && draftReadyForConfirm(draft)) {
+    draft.step = "confirm";
+    drafts.set(chatId, draft);
+    await finalizeConfirmedOrder(chatId, draft);
+    return true;
+  }
+
+  // لا تعرض التأكيد إلا إذا الحقول مكتملة فعليًا (مو بس intent من النموذج)
+  if (draftReadyForConfirm(draft)) {
+    if (!draft.notesSettled && draft.notes === undefined && ai?.intent !== "ready_to_confirm") {
+      draft.step = "notes";
+      drafts.set(chatId, draft);
+      await say(chatId, `${esc(replyText)}\n\n📝 في ملاحظة؟ اكتبها، أو اضغط «بدون ملاحظة».`, notesKeyboard);
+      return true;
+    }
+    try {
+      draft.fareQuote = await fetchFareQuote();
+      draft.minFare = draft.fareQuote.minFare;
+    } catch {
+      draft.minFare = 150;
+    }
+    await showConfirm(chatId, draft);
+    return true;
+  }
+
+  const markup = keyboardForDraft(draft, chatId);
+  await say(chatId, esc(replyText), markup);
+  return true;
+}
+
 async function callTelegram(method, body) {
   const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
     method: "POST",
@@ -113,17 +630,20 @@ function say(chatId, text, replyMarkup) {
   });
 }
 
-function showMenu(chatId, text = "🚕 <b>أهلا فيك مع تاكسي برو Taxi Bro</b>\nبدك سيارة؟ اختار من تحت:") {
+function showMenu(
+  chatId,
+  text = "🚕 <b>أهلا وسهلا فيك بـ تاكسي برو Taxi Bro</b>\nكيف فيني ساعدك اليوم؟ إذا بدك سيارة اختار من تحت، أو اكتبلي وين بدك تنطلق:"
+) {
   drafts.delete(chatId);
   return say(chatId, text, menuKeyboard);
 }
 
 function showPhone(chatId) {
-  return say(
-    chatId,
-    "📱 <b>ابعت رقم التواصل</b>\nاكتب الرقم كامل برسالة وحدة، أو اضغط «رقمي على تيليغرام».",
-    phoneKeyboard
-  );
+  const memory = getCustomerMemory(chatId);
+  const hint = memory?.phone
+    ? `في رقم محفوظ ${memory.phone} — اضغط «رقمي السابق» أو ابعت رقم تاني.`
+    : "اكتب الرقم كامل، أو اضغط «رقمي على تيليغرام».";
+  return say(chatId, `📱 <b>رقم التواصل</b>\n${esc(hint)}`, phoneKeyboardFor(memory));
 }
 
 function money(value) {
@@ -199,12 +719,12 @@ async function captureLocation(chatId, draft, location) {
     );
     return;
   }
-  draft.step = "dropoff";
+  draft.step = "notes";
   drafts.set(chatId, draft);
   await say(
     chatId,
-    `📍 <b>الموقع:</b> ${esc(draft.pickup)}\n\n🏁 <b>لوين بدك تروح؟</b>\nاكتب الوجهة.`,
-    typingKeyboard("اكتب الوجهة هون")
+    `📍 <b>الموقع:</b> ${esc(draft.pickup)}\n\n📝 <b>في ملاحظة أو وجهة؟</b>\nاكتبها إذا في، أو اضغط «بدون ملاحظة».`,
+    notesKeyboard
   );
 }
 
@@ -222,17 +742,28 @@ async function submitOrder(input) {
   };
 }
 
+async function enrichDraftPlacesFromMaps(draft) {
+  if (draft.pickup) {
+    draft.pickup = (await resolvePlaceLabelLive(draft.pickup)) || draft.pickup;
+  }
+  if (draft.dropoff && draft.dropoff !== DEFAULT_DROPOFF) {
+    draft.dropoff = (await resolvePlaceLabelLive(draft.dropoff)) || draft.dropoff;
+  }
+}
+
 async function showConfirm(chatId, draft) {
   const quote = draft.fareQuote ?? (await fetchFareQuote().catch(() => ({ minFare: 150, per100mFare: 10 })));
   draft.fareQuote = quote;
   draft.minFare = quote.minFare;
+  await enrichDraftPlacesFromMaps(draft).catch(() => {});
+  draft.dropoff = effectiveDropoff(draft);
   draft.step = "confirm";
   drafts.set(chatId, draft);
   const notes = draft.notes?.trim() ? esc(draft.notes.trim()) : "ما في";
   await say(
     chatId,
     [
-      "🚕 <b>تأكد الطلب قبل ما ينبعت</b>",
+      "🚕 <b>هيك الطلب</b>",
       "",
       `📍 <b>من:</b> ${esc(draft.pickup)}`,
       `🏁 <b>إلى:</b> ${esc(draft.dropoff)}`,
@@ -241,7 +772,7 @@ async function showConfirm(chatId, draft) {
       `💰 <b>أجرة أول 2 كم:</b> ${esc(money(quote.minFare))}`,
       `➕ <b>بعد الـ 2 كم:</b> ${esc(money(quote.per100mFare))} لكل 100 متر`,
       "",
-      "إذا تمام، اضغط أكّد الطلب."
+      "إذا تمام: اضغط «أكّد الطلب» أو اكتب اوك / متأكد."
     ].join("\n"),
     confirmKeyboard
   );
@@ -260,9 +791,13 @@ function noteLine(draft) {
 
 function askPickup(chatId, draft) {
   if (draft.pickup && !unresolvedPlace(draft.pickup)) {
-    draft.step = "dropoff";
+    draft.step = "notes";
     drafts.set(chatId, draft);
-    return say(chatId, "🏁 <b>لوين بدك تروح؟</b>\nاكتب الوجهة.", typingKeyboard("اكتب الوجهة هون"));
+    return say(
+      chatId,
+      "📝 <b>في ملاحظة أو وجهة؟</b>\nاكتبها إذا في، أو اضغط «بدون ملاحظة».",
+      notesKeyboard
+    );
   }
   draft.step = "pickup";
   drafts.set(chatId, draft);
@@ -370,6 +905,12 @@ async function handle(message) {
     return;
   }
 
+  // نص حر → الذكاء الاصطناعي (مع بقاء الأزرار للمسارات التقليدية)
+  if (text && !message.location && !message.contact) {
+    const handledByAi = await handleAiText(chatId, message, text);
+    if (handledByAi) return;
+  }
+
   const draft = drafts.get(chatId);
   if (!draft) {
     await showMenu(chatId);
@@ -377,10 +918,11 @@ async function handle(message) {
   }
 
   if (draft.step === "phone") {
+    const memory = getCustomerMemory(chatId);
     if (message.contact?.phone_number) {
       const digits = westernDigits(message.contact.phone_number).replace(/\D/g, "");
       if (digits.length < 8 || digits.length > 15) {
-        await say(chatId, "⚠️ الرقم اللي وصلني مو صالح. اكتب الرقم كامل.", phoneKeyboard);
+        await say(chatId, "⚠️ الرقم اللي وصلني مو صالح. اكتب الرقم كامل.", phoneKeyboardFor(memory));
         return;
       }
       draft.phone = digits;
@@ -388,8 +930,14 @@ async function handle(message) {
       await askPickup(chatId, draft);
       return;
     }
+    if (isSavedPhoneButton(text, memory) && memory?.phone) {
+      draft.phone = memory.phone;
+      drafts.set(chatId, draft);
+      await askPickup(chatId, draft);
+      return;
+    }
     if (text === USE_MY_NUMBER || text === "استخدام رقمي الحالي") {
-      await say(chatId, "📱 اضغط الزر الأزرق ليوصلك رقمك على تيليغرام.", phoneKeyboard);
+      await say(chatId, "📱 اضغط الزر الأزرق ليوصلك رقمك على تيليغرام.", phoneKeyboardFor(memory));
       return;
     }
     const typed = westernDigits(text).replace(/\D/g, "");
@@ -400,7 +948,13 @@ async function handle(message) {
       await askPickup(chatId, draft);
       return;
     }
-    await say(chatId, "🔢 اكتب الرقم كامل برسالة وحدة، مثل 0933123456.", phoneKeyboard);
+    await say(
+      chatId,
+      memory?.phone
+        ? `🔢 اكتب رقم تاني، أو اضغط «رقمي السابق ${memory.phone}».`
+        : "🔢 اكتب الرقم كامل برسالة وحدة، مثل 0933123456.",
+      phoneKeyboardFor(memory)
+    );
     return;
   }
 
@@ -414,18 +968,38 @@ async function handle(message) {
       return;
     }
     draft.pickup = text.slice(0, 300);
-    draft.step = "dropoff";
+    if (isBroadAreaPlace(draft.pickup) && !draft.pickupPrecise) {
+      await askPickupDetail(chatId, draft);
+      return;
+    }
+    draft.pickupPrecise = true;
+    draft.step = "notes";
     drafts.set(chatId, draft);
-    await say(chatId, "🏁 <b>لوين بدك تروح؟</b>\nاكتب الوجهة.", typingKeyboard("اكتب الوجهة هون"));
+    await say(chatId, "📝 <b>في ملاحظة أو وجهة؟</b>\nاكتبها إذا في، أو اضغط «بدون ملاحظة».", notesKeyboard);
+    return;
+  }
+
+  if (draft.step === "pickup_detail") {
+    if (text.length < 2 || text.startsWith("/")) {
+      await askPickupDetail(chatId, draft);
+      return;
+    }
+    draft.pickup = `${draft.pickup} — ${text.slice(0, 200)}`;
+    draft.pickupPrecise = true;
+    draft.waitingPickupDetail = false;
+    draft.step = "notes";
+    drafts.set(chatId, draft);
+    await say(chatId, "📝 <b>في ملاحظة أو وجهة؟</b>\nاكتبها إذا في، أو اضغط «بدون ملاحظة».", notesKeyboard);
     return;
   }
 
   if (draft.step === "dropoff") {
-    if (text.length < 2 || text.startsWith("/")) {
-      await say(chatId, "✍️ اكتب الوجهة بوضوح، مثلاً: الكورنيش أو المشفى.", typingKeyboard("اكتب الوجهة هون"));
-      return;
+    // الوجهة اختيارية — فراغ/تخطي → قيمة افتراضية
+    if (!text || text.startsWith("/") || text === NO_NOTES || text === "بدون ملاحظات") {
+      draft.dropoff = DEFAULT_DROPOFF;
+    } else {
+      draft.dropoff = text.slice(0, 300);
     }
-    draft.dropoff = text.slice(0, 300);
     draft.step = "notes";
     drafts.set(chatId, draft);
     await say(chatId, "📝 <b>في ملاحظة؟</b>\nاكتبها إذا في، أو اضغط «بدون ملاحظة».", notesKeyboard);
@@ -438,6 +1012,7 @@ async function handle(message) {
       return;
     }
     draft.notes = text === NO_NOTES || text === "بدون ملاحظات" ? undefined : text.slice(0, 2000);
+    draft.notesSettled = true;
     if (unresolvedPlace(draft.pickup)) {
       draft.step = "pickup";
       drafts.set(chatId, draft);
@@ -455,41 +1030,11 @@ async function handle(message) {
   }
 
   if (draft.step === "confirm") {
-    if (text !== CONFIRM) {
+    if (text !== CONFIRM && !isExplicitConfirmText(text)) {
       await say(chatId, "اضغط تأكيد الطلب للإرسال، أو إلغاء للبدء من جديد.", confirmKeyboard);
       return;
     }
-    try {
-      if (unresolvedPlace(draft.pickup)) {
-        await say(chatId, "مكان الانطلاق غير محدد. أعد إرسال الموقع.", confirmKeyboard);
-        return;
-      }
-      const created = await submitOrder({
-        customerName: draft.customerName,
-        customerPhone: draft.phone ?? "",
-        pickupAddress: draft.pickup,
-        pickupLat: draft.pickupLat,
-        pickupLng: draft.pickupLng,
-        dropoffAddress: draft.dropoff ?? "",
-        notes: noteLine(draft),
-        telegramChatId: String(chatId)
-      });
-      drafts.delete(chatId);
-      await say(
-        chatId,
-        [
-          "✅ <b>تم إرسال الطلب للسائقين</b>",
-          `📍 <b>من:</b> ${esc(created.pickupAddress)}`,
-          `🏁 <b>إلى:</b> ${esc(created.dropoffAddress)}`,
-          `💰 <b>أجرة أول 2 كم:</b> ${esc(money(created.amount))}`,
-          "المسافة الزيادة بتنحسب وقت التوصيل."
-        ].join("\n"),
-        menuKeyboard
-      );
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : "تعذر إنشاء الطلب";
-      await say(chatId, `${reason}\nيمكنك المحاولة مرة أخرى أو الإلغاء.`, confirmKeyboard);
-    }
+    await finalizeConfirmedOrder(chatId, draft);
   }
 }
 
@@ -527,6 +1072,10 @@ if (!token || !secret) {
   console.log("بوت تيليغرام المحلي متوقف");
   setInterval(() => undefined, 60_000);
 } else {
-  console.log("بوت تيليغرام يعمل");
+  console.log(
+    isTelegramAiEnabled()
+      ? "بوت تيليغرام يعمل (AI مفعّل — ردود حرفية + أزرار)"
+      : "بوت تيليغرام يعمل (AI متوقف — الأزرار فقط)"
+  );
   void poll();
 }

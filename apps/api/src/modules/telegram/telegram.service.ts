@@ -1,10 +1,19 @@
-import { OrderBroadcastTarget, OrderSource, OrderVehicleRequirement, VehicleCondition } from "@prisma/client";
+import { OrderBroadcastTarget, OrderSource, OrderStatus, OrderVehicleRequirement, VehicleCondition } from "@prisma/client";
 import { prisma } from "../../shared/prisma";
 import { AppError } from "../../shared/app-error";
 import { nearestLandmarkName } from "../../shared/reverse-geocode";
 import { isValidPhoneDigits, normalizePhoneDigits } from "../../shared/phone";
 import { ordersService } from "../orders/orders.service";
 import { ensureTelegramCoordinatorUserId } from "./telegram-coordinator";
+
+const TELEGRAM_CANCELLABLE: OrderStatus[] = [
+  OrderStatus.PENDING,
+  OrderStatus.EN_ROUTE_TO_CUSTOMER,
+  OrderStatus.ACCEPTED,
+  OrderStatus.ARRIVED,
+  OrderStatus.STARTED,
+  OrderStatus.STUCK
+];
 
 const DEFAULT_MIN_FARE = 150;
 const UNRESOLVED_PLACE = /أقرب معلم|موقع الخريطة|موقعك الحالي|\d+\.\d{3,}/;
@@ -81,7 +90,7 @@ export async function createTelegramOrder(input: {
   pickupAddress?: string;
   pickupLat?: number;
   pickupLng?: number;
-  dropoffAddress: string;
+  dropoffAddress?: string;
   notes?: string;
   telegramChatId?: string;
 }) {
@@ -93,8 +102,8 @@ export async function createTelegramOrder(input: {
     throw new AppError("رقم التواصل غير صالح", 400);
   }
 
-  const dropoff = input.dropoffAddress.trim();
-  if (dropoff.length < 2) throw new AppError("اكتب وجهة الوصول", 400);
+  const dropoffRaw = String(input.dropoffAddress ?? "").trim();
+  const dropoff = dropoffRaw.length >= 2 ? dropoffRaw : "......";
 
   const hasPoint = Number.isFinite(input.pickupLat) && Number.isFinite(input.pickupLng);
   let pickup = "";
@@ -140,4 +149,31 @@ export async function createTelegramOrder(input: {
     where: { id: created.id },
     data: { telegramChatId: chatId }
   });
+}
+
+/** إلغاء آخر طلب تيليغرام نشط لنفس المحادثة */
+export async function cancelLatestTelegramOrderByChatId(telegramChatId: string) {
+  const chatId = telegramChatId.trim();
+  if (!chatId) throw new AppError("معرّف المحادثة غير صالح", 400);
+
+  const order = await prisma.order.findFirst({
+    where: {
+      source: OrderSource.TELEGRAM,
+      telegramChatId: chatId,
+      status: { in: TELEGRAM_CANCELLABLE }
+    },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    select: { id: true, status: true, pickupAddress: true, dropoffAddress: true }
+  });
+  if (!order) {
+    throw new AppError("ما في طلب نشط لنلغيها", 404);
+  }
+
+  const cancelled = await ordersService.cancelByAdmin(order.id, "ألغاه الزبون عبر تيليغرام");
+  return {
+    id: cancelled.id,
+    status: cancelled.status,
+    pickupAddress: cancelled.pickupAddress,
+    dropoffAddress: cancelled.dropoffAddress
+  };
 }

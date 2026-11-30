@@ -5,6 +5,8 @@ dist
 .expo
 .env
 apps/telegram-bot/.local-stop
+apps/telegram-bot/data/learned-places.json
+apps/telegram-bot/data/map-places-tartous.json
 *.log
 coverage
 apps/api/uploads

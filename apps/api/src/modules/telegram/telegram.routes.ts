@@ -5,6 +5,7 @@ import { z } from "zod";
 import { dispatchNewPendingOrderToDrivers } from "../../socket";
 import {
   ackResumeChats,
+  cancelLatestTelegramOrderByChatId,
   createTelegramOrder,
   getTelegramFareQuote,
   isTelegramBotEnabled,
@@ -34,7 +35,7 @@ const createDto = z.object({
   pickupAddress: z.string().trim().max(300).optional(),
   pickupLat: z.number().finite().optional(),
   pickupLng: z.number().finite().optional(),
-  dropoffAddress: z.string().trim().min(2).max(300),
+  dropoffAddress: z.string().trim().max(300).optional().default("......"),
   notes: z.string().trim().max(2000).optional(),
   telegramChatId: z.string().trim().min(1).max(32)
 });
@@ -140,6 +141,20 @@ telegramRouter.post("/orders", async (req, res, next) => {
       pickupAddress: order.pickupAddress,
       dropoffAddress: order.dropoffAddress
     });
+  } catch (error) {
+    next(error);
+  }
+});
+
+telegramRouter.post("/orders/cancel-latest", async (req, res, next) => {
+  try {
+    if (!requireBotSecret(req.get("x-telegram-bot-secret"))) {
+      res.status(401).json({ message: "غير مصرح" });
+      return;
+    }
+    const body = chatDto.parse(req.body);
+    const cancelled = await cancelLatestTelegramOrderByChatId(body.chatId);
+    res.json({ ok: true, order: cancelled });
   } catch (error) {
     next(error);
   }
