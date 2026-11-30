@@ -8,11 +8,18 @@ import {
   api,
   CommissionSettingsConflictError,
   type AppReleaseRow,
+  type AppReleaseUploadProgress,
   type BrandingSettings,
   type CommissionPaymentMode,
   type CommissionType,
   type PaymentModeSwitchPreview
 } from "../../../lib/api";
+
+function formatUploadBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0";
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} ك.ب`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} م.ب`;
+}
 function formatFileSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "—";
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} ك.ب`;
@@ -42,6 +49,7 @@ export default function SettingsPage() {
   const [commissionSaving, setCommissionSaving] = useState(false);
   const [versionsSaving, setVersionsSaving] = useState(false);
   const [releaseUploading, setReleaseUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<AppReleaseUploadProgress | null>(null);
   const [releases, setReleases] = useState<AppReleaseRow[]>([]);
   const [releasesLoading, setReleasesLoading] = useState(false);
   const [uploadApp, setUploadApp] = useState<"driver" | "coordinator">("driver");
@@ -416,6 +424,14 @@ export default function SettingsPage() {
       return;
     }
     setReleaseUploading(true);
+    setUploadProgress({
+      loaded: 0,
+      total: uploadFile.size,
+      percent: 0,
+      phase: "uploading",
+      attempt: 1,
+      maxAttempts: 4
+    });
     setError(null);
     setNotice(null);
     try {
@@ -424,7 +440,8 @@ export default function SettingsPage() {
         platform: uploadPlatform,
         version: uploadVersion.trim(),
         notes: uploadNotes.trim(),
-        file: uploadFile
+        file: uploadFile,
+        onProgress: setUploadProgress
       });
       const s = result.settings;
       setDriverAndroidUrl(s.driverAndroidUrl);
@@ -449,6 +466,7 @@ export default function SettingsPage() {
       setError(message);
     } finally {
       setReleaseUploading(false);
+      setUploadProgress(null);
     }
   };
 
@@ -847,13 +865,41 @@ export default function SettingsPage() {
                 disabled={releaseUploading}
               />
             </label>
+            {uploadProgress ? (
+              <div className="settings-upload-progress" aria-live="polite">
+                <div className="settings-upload-progress__meta">
+                  <span>
+                    {uploadProgress.phase === "retrying"
+                      ? `إعادة المحاولة ${uploadProgress.attempt}/${uploadProgress.maxAttempts} بسبب ضعف الشبكة...`
+                      : uploadProgress.phase === "done"
+                        ? "اكتمل الرفع"
+                        : `جارٍ الرفع ${uploadProgress.percent}%`}
+                  </span>
+                  <span dir="ltr">
+                    {formatUploadBytes(uploadProgress.loaded)} / {formatUploadBytes(uploadProgress.total)}
+                  </span>
+                </div>
+                <div className="settings-upload-progress__track">
+                  <div
+                    className="settings-upload-progress__bar"
+                    style={{ width: `${Math.max(2, uploadProgress.percent)}%` }}
+                  />
+                </div>
+              </div>
+            ) : null}
             <div className="settings-actions">
               <button
                 type="submit"
                 className="btn btn-primary"
                 disabled={releaseUploading || versionReading || !uploadFile || !uploadVersion.trim()}
               >
-                {releaseUploading ? "جارٍ الرفع..." : versionReading ? "جارٍ قراءة الإصدار..." : "رفع النسخة"}
+                {releaseUploading
+                  ? uploadProgress?.phase === "retrying"
+                    ? `إعادة المحاولة ${uploadProgress.attempt}...`
+                    : `جارٍ الرفع ${uploadProgress?.percent ?? 0}%`
+                  : versionReading
+                    ? "جارٍ قراءة الإصدار..."
+                    : "رفع النسخة"}
               </button>
             </div>
           </form>

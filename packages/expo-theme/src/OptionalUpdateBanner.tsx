@@ -4,6 +4,12 @@ import { useCallback, useEffect, useState } from "react";
 import { AppState, Linking, Platform, Pressable, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { isAppVersionBelowMin } from "./ForceUpdateGate";
+import {
+  downloadAndInstallAndroidApk,
+  openUnknownSourcesSettings,
+  type InAppUpdateProgress
+} from "./inAppUpdate";
+import { UpdateProgressBar } from "./UpdateProgressBar";
 import { useTheme, useThemedStyles } from "./ThemeProvider";
 import { rtlText } from "./rtl";
 
@@ -60,7 +66,7 @@ async function fetchAppPolicy(apiBase: string, app: AppKind): Promise<AppVersion
 }
 
 /**
- * بانر تحديث اختياري: يظهر عند وجود نسخة أحدث مرفوعة دون فرض إيقاف التطبيق.
+ * بانر تحديث اختياري: تنزيل وتثبيت داخل التطبيق على أندرويد مع شريط تقدم.
  */
 export function OptionalUpdateBanner({
   apiBase,
@@ -77,7 +83,8 @@ export function OptionalUpdateBanner({
   const [latestVersion, setLatestVersion] = useState("");
   const [notes, setNotes] = useState("");
   const [downloadUrl, setDownloadUrl] = useState("");
-  const [opening, setOpening] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<InAppUpdateProgress | null>(null);
 
   const styles = useThemedStyles((t) => ({
     wrap: {
@@ -161,16 +168,26 @@ export function OptionalUpdateBanner({
       fontWeight: "700" as const,
       fontSize: 13,
       ...rtlText
+    },
+    linkBtn: {
+      alignSelf: "flex-start" as const,
+      paddingVertical: 4
+    },
+    linkText: {
+      color: t.colors.primary,
+      fontSize: 12,
+      fontWeight: "700" as const,
+      ...rtlText
     }
   }));
 
   const check = useCallback(async () => {
+    if (busy) return;
     const policy = await fetchAppPolicy(apiBase, app);
     if (!policy) {
       setVisible(false);
       return;
     }
-    // إن كان التحديث إجباريًا، ForceUpdateGate يتولى الشاشة
     if (isAppVersionBelowMin(currentVersion, policy.minVersion)) {
       setVisible(false);
       return;
@@ -197,7 +214,7 @@ export function OptionalUpdateBanner({
     setNotes(latest.notes);
     setDownloadUrl(latest.url);
     setVisible(true);
-  }, [apiBase, app, currentVersion]);
+  }, [apiBase, app, currentVersion, busy]);
 
   useEffect(() => {
     void check();
@@ -214,6 +231,7 @@ export function OptionalUpdateBanner({
   }, [check]);
 
   const dismiss = async () => {
+    if (busy) return;
     if (latestVersion) {
       try {
         await AsyncStorage.setItem(dismissKey(app, latestVersion), "1");
@@ -222,17 +240,43 @@ export function OptionalUpdateBanner({
       }
     }
     setVisible(false);
+    setProgress(null);
   };
 
-  const openUpdate = async () => {
-    if (!downloadUrl || opening) return;
-    setOpening(true);
+  const startUpdate = async () => {
+    if (!downloadUrl || busy) return;
+    setBusy(true);
+    setProgress({
+      phase: "downloading",
+      percent: 0,
+      loadedBytes: 0,
+      totalBytes: 0,
+      message: "جارٍ بدء التحميل..."
+    });
     try {
-      await Linking.openURL(downloadUrl);
-    } catch {
-      /* يبقى البانر */
+      if (Platform.OS === "android") {
+        await downloadAndInstallAndroidApk(downloadUrl, { onProgress: setProgress });
+      } else {
+        await Linking.openURL(downloadUrl);
+        setProgress({
+          phase: "done",
+          percent: 100,
+          loadedBytes: 0,
+          totalBytes: 0,
+          message: "تم فتح رابط التحديث"
+        });
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "فشل التحديث";
+      setProgress({
+        phase: "error",
+        percent: 0,
+        loadedBytes: 0,
+        totalBytes: 0,
+        message
+      });
     } finally {
-      setOpening(false);
+      setBusy(false);
     }
   };
 
@@ -246,20 +290,45 @@ export function OptionalUpdateBanner({
             <Ionicons name="cloud-download-outline" size={20} color={theme.colors.primary} />
             <Text style={styles.title}>يتوفر تحديث جديد {latestVersion}</Text>
           </View>
-          <Pressable onPress={() => void dismiss()} hitSlop={10} accessibilityLabel="إخفاء">
-            <Ionicons name="close" size={20} color={theme.colors.textMuted} />
-          </Pressable>
+          {!busy ? (
+            <Pressable onPress={() => void dismiss()} hitSlop={10} accessibilityLabel="إخفاء">
+              <Ionicons name="close" size={20} color={theme.colors.textMuted} />
+            </Pressable>
+          ) : null}
         </View>
         <Text style={styles.body}>
-          {notes || "نسخة أحدث متاحة للتحميل. التحديث اختياري الآن ويمكنك المتابعة بالعمل."}
+          {notes ||
+            (Platform.OS === "android"
+              ? "سيتم تنزيل التحديث وتثبيتُه من داخل التطبيق. قد يطلب النظام موافقتك مرة واحدة."
+              : "نسخة أحدث متاحة. على آيفون يتم فتح رابط التحديث المعتمد.")}
         </Text>
+        {progress ? <UpdateProgressBar progress={progress} /> : null}
+        {Platform.OS === "android" && progress?.phase === "error" ? (
+          <Pressable style={styles.linkBtn} onPress={() => void openUnknownSourcesSettings()}>
+            <Text style={styles.linkText}>فتح إعداد السماح بتثبيت التطبيقات</Text>
+          </Pressable>
+        ) : null}
         <View style={styles.actions}>
-          <Pressable style={[styles.primary, opening ? { opacity: 0.7 } : null]} onPress={() => void openUpdate()} disabled={opening}>
-            <Text style={styles.primaryText}>{opening ? "جارٍ الفتح..." : "تحديث الآن"}</Text>
+          <Pressable
+            style={[styles.primary, busy ? { opacity: 0.75 } : null]}
+            onPress={() => void startUpdate()}
+            disabled={busy}
+          >
+            <Text style={styles.primaryText}>
+              {busy
+                ? progress?.phase === "installing"
+                  ? "جارٍ التثبيت..."
+                  : `تحميل ${progress?.percent ?? 0}%`
+                : Platform.OS === "android"
+                  ? "تحديث الآن"
+                  : "فتح رابط التحديث"}
+            </Text>
           </Pressable>
-          <Pressable style={styles.ghost} onPress={() => void dismiss()}>
-            <Text style={styles.ghostText}>لاحقًا</Text>
-          </Pressable>
+          {!busy ? (
+            <Pressable style={styles.ghost} onPress={() => void dismiss()}>
+              <Text style={styles.ghostText}>لاحقًا</Text>
+            </Pressable>
+          ) : null}
         </View>
       </View>
     </View>

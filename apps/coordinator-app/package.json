@@ -1,7 +1,7 @@
 {
   "name": "@taxi/coordinator-app",
   "private": true,
-  "version": "1.0.23",
+  "version": "1.0.25",
   "main": "index",
   "scripts": {
     "dev": "expo start --offline --port 8082",
@@ -36,6 +36,7 @@
     "expo-file-system": "~19.0.14",
     "expo-image-manipulator": "~14.0.8",
     "expo-image-picker": "~17.0.8",
+    "expo-intent-launcher": "^13.0.8",
     "expo-linking": "~8.0.12",
     "expo-location": "~19.0.8",
     "expo-navigation-bar": "~5.0.10",

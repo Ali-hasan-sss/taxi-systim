@@ -2,6 +2,12 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 import { useCallback, useEffect, useState } from "react";
 import { AppState, Linking, Modal, Platform, Pressable, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import {
+  downloadAndInstallAndroidApk,
+  openUnknownSourcesSettings,
+  type InAppUpdateProgress
+} from "./inAppUpdate";
+import { UpdateProgressBar } from "./UpdateProgressBar";
 import { useTheme, useThemedStyles } from "./ThemeProvider";
 import { rtlText } from "./rtl";
 
@@ -79,7 +85,8 @@ export function ForceUpdateGate({
   const [blocked, setBlocked] = useState(false);
   const [requiredVersion, setRequiredVersion] = useState("");
   const [storeUrl, setStoreUrl] = useState("");
-  const [opening, setOpening] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<InAppUpdateProgress | null>(null);
 
   const styles = useThemedStyles((t) => ({
     overlay: {
@@ -166,6 +173,16 @@ export function ForceUpdateGate({
       lineHeight: 22,
       ...rtlText,
       textAlign: "right" as const
+    },
+    linkBtn: {
+      marginTop: 10,
+      alignSelf: "flex-start" as const
+    },
+    linkText: {
+      color: t.colors.primary,
+      fontSize: 13,
+      fontWeight: "700" as const,
+      ...rtlText
     }
   }));
 
@@ -186,15 +203,40 @@ export function ForceUpdateGate({
     return () => sub.remove();
   }, [check]);
 
-  const openStore = async () => {
-    if (!storeUrl || opening) return;
-    setOpening(true);
+  const startUpdate = async () => {
+    if (!storeUrl || busy) return;
+    setBusy(true);
+    setProgress({
+      phase: "downloading",
+      percent: 0,
+      loadedBytes: 0,
+      totalBytes: 0,
+      message: "جارٍ بدء التحميل..."
+    });
     try {
-      await Linking.openURL(storeUrl);
-    } catch {
-      // يبقى المستخدم على شاشة الإيقاف
+      if (Platform.OS === "android") {
+        await downloadAndInstallAndroidApk(storeUrl, { onProgress: setProgress });
+      } else {
+        await Linking.openURL(storeUrl);
+        setProgress({
+          phase: "done",
+          percent: 100,
+          loadedBytes: 0,
+          totalBytes: 0,
+          message: "تم فتح رابط التحديث"
+        });
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "فشل التحديث";
+      setProgress({
+        phase: "error",
+        percent: 0,
+        loadedBytes: 0,
+        totalBytes: 0,
+        message
+      });
     } finally {
-      setOpening(false);
+      setBusy(false);
     }
   };
 
@@ -221,27 +263,35 @@ export function ForceUpdateGate({
               <Text style={styles.versionValue}>{requiredVersion || "—"}</Text>
             </View>
           </View>
+          {progress ? <UpdateProgressBar progress={progress} /> : null}
           {storeUrl ? (
             <Pressable
-              style={[styles.primaryBtn, opening ? { opacity: 0.7 } : null]}
-              onPress={() => void openStore()}
-              disabled={opening}
+              style={[styles.primaryBtn, busy ? { opacity: 0.75 } : null]}
+              onPress={() => void startUpdate()}
+              disabled={busy}
             >
               <Text style={styles.primaryBtnText}>
-                {opening
-                  ? "جارٍ فتح رابط التحديث..."
+                {busy
+                  ? progress?.phase === "installing"
+                    ? "جارٍ فتح التثبيت..."
+                    : `جارٍ التحميل ${progress?.percent ?? 0}%`
                   : Platform.OS === "android"
-                    ? "تحديث الآن — تحميل التطبيق"
+                    ? "تحديث الآن — تنزيل وتثبيت"
                     : "تحديث الآن"}
               </Text>
             </Pressable>
           ) : (
             <Text style={styles.hint}>تواصل مع الإدارة لتحميل أحدث نسخة من التطبيق.</Text>
           )}
+          {Platform.OS === "android" && progress?.phase === "error" ? (
+            <Pressable style={styles.linkBtn} onPress={() => void openUnknownSourcesSettings()}>
+              <Text style={styles.linkText}>فتح إعداد السماح بتثبيت التطبيقات</Text>
+            </Pressable>
+          ) : null}
           {storeUrl ? (
             <Text style={styles.hint}>
               {Platform.OS === "android"
-                ? "سيتم فتح رابط التحميل. بعد اكتمال التنزيل ثبّت الملف واسمح بالتثبيت من مصادر غير معروفة إن طُلب منك."
+                ? "يتم التنزيل داخل التطبيق ثم يفتح مثبّت النظام تلقائيًا. وافق على التثبيت عند ظهور الشاشة."
                 : "سيتم فتح رابط التحديث المعتمد من الإدارة."}
             </Text>
           ) : null}

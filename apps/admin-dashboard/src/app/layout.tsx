@@ -1,12 +1,17 @@
-import { Cairo } from "next/font/google";
+import localFont from "next/font/local";
 import "./globals.css";
 import "leaflet/dist/leaflet.css";
 
-const cairo = Cairo({
-  subsets: ["arabic", "latin"],
-  weight: ["400", "500", "600", "700", "800"],
+/** خطوط محلية — لا تحتاج اتصال Google أثناء البناء على السيرفر */
+const cairo = localFont({
+  src: [
+    { path: "./fonts/cairo-arabic.woff2", weight: "400", style: "normal" },
+    { path: "./fonts/cairo-latin.woff2", weight: "400", style: "normal" },
+    { path: "./fonts/cairo-latin-ext.woff2", weight: "400", style: "normal" }
+  ],
   display: "swap",
-  variable: "--font-cairo"
+  variable: "--font-cairo",
+  fallback: ["Segoe UI", "Tahoma", "Arial", "sans-serif"]
 });
 
 export const metadata = {

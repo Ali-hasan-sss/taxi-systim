@@ -739,6 +739,104 @@ const authorizedFetch = async (path: string, init: RequestInit, providedAccessTo
   return res;
 };
 
+export type AppReleaseUploadProgress = {
+  loaded: number;
+  total: number;
+  percent: number;
+  phase: "uploading" | "retrying" | "done";
+  attempt: number;
+  maxAttempts: number;
+};
+
+const sleepMs = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+function isRetryableUploadError(err: Error): boolean {
+  const msg = err.message.toLowerCase();
+  if (err.name === "AbortError") return false;
+  if (msg === "session_expired") return false;
+  if (msg.includes("413") || msg.includes("too large") || msg.includes("كبير")) return false;
+  if (msg.includes("400") || msg.includes("401") || msg.includes("403") || msg.includes("404")) return false;
+  // أخطاء شبكة / مهلة / بوابة
+  return (
+    msg.includes("network") ||
+    msg.includes("timeout") ||
+    msg.includes("timed out") ||
+    msg.includes("فشل الاتصال") ||
+    msg.includes("انتهت مهلة") ||
+    msg.includes("502") ||
+    msg.includes("503") ||
+    msg.includes("504") ||
+    msg.includes("status 0")
+  );
+}
+
+function xhrFormUpload<T>(opts: {
+  url: string;
+  token: string;
+  body: FormData;
+  timeoutMs: number;
+  signal?: AbortSignal;
+  onProgress?: (loaded: number, total: number) => void;
+}): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", opts.url);
+    xhr.timeout = opts.timeoutMs;
+    xhr.responseType = "text";
+    xhr.setRequestHeader("Authorization", `Bearer ${opts.token}`);
+
+    const onAbort = () => {
+      xhr.abort();
+    };
+    opts.signal?.addEventListener("abort", onAbort);
+
+    xhr.upload.onprogress = (ev) => {
+      if (!ev.lengthComputable && ev.total <= 0) return;
+      opts.onProgress?.(ev.loaded, ev.total || 0);
+    };
+
+    xhr.onload = () => {
+      opts.signal?.removeEventListener("abort", onAbort);
+      const status = xhr.status;
+      const raw = typeof xhr.responseText === "string" ? xhr.responseText : "";
+      let parsed: unknown = null;
+      try {
+        parsed = raw ? JSON.parse(raw) : null;
+      } catch {
+        parsed = null;
+      }
+      if (status === 401) {
+        reject(new Error("SESSION_EXPIRED"));
+        return;
+      }
+      if (status < 200 || status >= 300) {
+        const message =
+          parsed && typeof parsed === "object" && parsed !== null && "message" in parsed
+            ? String((parsed as { message?: unknown }).message ?? "")
+            : "";
+        reject(new Error(message || `فشل رفع ملف التطبيق (${status})`));
+        return;
+      }
+      resolve((parsed ?? {}) as T);
+    };
+
+    xhr.onerror = () => {
+      opts.signal?.removeEventListener("abort", onAbort);
+      reject(new Error("فشل الاتصال بالسيرفر أثناء الرفع (شبكة ضعيفة أو منقطعة)"));
+    };
+    xhr.ontimeout = () => {
+      opts.signal?.removeEventListener("abort", onAbort);
+      reject(new Error("انتهت مهلة الرفع — تحقق من الاتصال وأعد المحاولة"));
+    };
+    xhr.onabort = () => {
+      opts.signal?.removeEventListener("abort", onAbort);
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+
+    xhr.send(opts.body);
+  });
+}
+
 export const api = {
   async adminLogin(email: string, password: string): Promise<AdminLoginResponse> {
     const res = await fetch(`${API_BASE}/auth/admin/login`, {
@@ -1254,6 +1352,8 @@ export const api = {
       version: string;
       notes?: string;
       file: File;
+      onProgress?: (progress: AppReleaseUploadProgress) => void;
+      signal?: AbortSignal;
     }
   ) {
     const body = new FormData();
@@ -1262,15 +1362,93 @@ export const api = {
     body.append("version", opts.version);
     body.append("notes", opts.notes ?? "");
     body.append("file", opts.file);
-    const res = await authorizedFetch("/settings/app-versions/upload", { method: "POST", body }, accessToken);
-    if (!res.ok) throw new Error(await parseErrorMessage(res, "فشل رفع ملف التطبيق"));
-    return res.json() as Promise<{
-      settings: AppVersionSettings;
-      release: AppReleaseRow;
-      url: string;
-      filename: string;
-      ext: string;
-    }>;
+
+    const maxAttempts = 4;
+    let token = getSession()?.accessToken ?? accessToken;
+    if (!token) {
+      clearSession();
+      throw new Error("SESSION_EXPIRED");
+    }
+
+    let lastError: Error | null = null;
+    let didRefreshSession = false;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      if (opts.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      opts.onProgress?.({
+        loaded: 0,
+        total: opts.file.size,
+        percent: 0,
+        phase: attempt > 1 ? "retrying" : "uploading",
+        attempt,
+        maxAttempts
+      });
+      try {
+        const result = await xhrFormUpload<{
+          settings: AppVersionSettings;
+          release: AppReleaseRow;
+          url: string;
+          filename: string;
+          ext: string;
+        }>({
+          url: `${API_BASE}/settings/app-versions/upload`,
+          token,
+          body,
+          timeoutMs: 15 * 60 * 1000,
+          signal: opts.signal,
+          onProgress: (loaded, total) => {
+            const safeTotal = total > 0 ? total : opts.file.size;
+            const percent = safeTotal > 0 ? Math.min(99, Math.round((loaded / safeTotal) * 100)) : 0;
+            opts.onProgress?.({
+              loaded,
+              total: safeTotal,
+              percent,
+              phase: "uploading",
+              attempt,
+              maxAttempts
+            });
+          }
+        });
+        opts.onProgress?.({
+          loaded: opts.file.size,
+          total: opts.file.size,
+          percent: 100,
+          phase: "done",
+          attempt,
+          maxAttempts
+        });
+        return result;
+      } catch (err) {
+        if (err instanceof Error && err.message === "SESSION_EXPIRED") {
+          if (didRefreshSession) {
+            clearSession();
+            throw new Error("SESSION_EXPIRED");
+          }
+          const refreshed = await refreshAccessToken();
+          if (!refreshed) {
+            clearSession();
+            throw new Error("SESSION_EXPIRED");
+          }
+          didRefreshSession = true;
+          token = refreshed;
+          attempt -= 1;
+          continue;
+        }
+        lastError = err instanceof Error ? err : new Error("فشل رفع ملف التطبيق");
+        if (lastError.name === "AbortError") throw lastError;
+        const retryable = isRetryableUploadError(lastError);
+        if (!retryable || attempt >= maxAttempts) break;
+        opts.onProgress?.({
+          loaded: 0,
+          total: opts.file.size,
+          percent: 0,
+          phase: "retrying",
+          attempt,
+          maxAttempts
+        });
+        await sleepMs(Math.min(8000, 1200 * attempt));
+      }
+    }
+    throw lastError ?? new Error("فشل رفع ملف التطبيق");
   },
 
   async listAppReleases(
