@@ -7,11 +7,17 @@ import { ConfirmModal } from "../../../components/confirm-modal";
 import {
   api,
   CommissionSettingsConflictError,
+  type AppReleaseRow,
   type BrandingSettings,
   type CommissionPaymentMode,
   type CommissionType,
   type PaymentModeSwitchPreview
 } from "../../../lib/api";
+function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "—";
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} ك.ب`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} م.ب`;
+}
 
 const commissionTypeLabels: Record<CommissionType, string> = {
   PERCENTAGE: "نسبة مئوية",
@@ -35,6 +41,16 @@ export default function SettingsPage() {
   const [error, setError] = useState<string | null>(null);
   const [commissionSaving, setCommissionSaving] = useState(false);
   const [versionsSaving, setVersionsSaving] = useState(false);
+  const [releaseUploading, setReleaseUploading] = useState(false);
+  const [releases, setReleases] = useState<AppReleaseRow[]>([]);
+  const [releasesLoading, setReleasesLoading] = useState(false);
+  const [uploadApp, setUploadApp] = useState<"driver" | "coordinator">("driver");
+  const [uploadPlatform, setUploadPlatform] = useState<"android" | "ios">("android");
+  const [uploadVersion, setUploadVersion] = useState("");
+  const [uploadNotes, setUploadNotes] = useState("");
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [versionReading, setVersionReading] = useState(false);
+  const [deletingReleaseId, setDeletingReleaseId] = useState<string | null>(null);
   const [profileSaving, setProfileSaving] = useState(false);
   const [passwordSaving, setPasswordSaving] = useState(false);
   const [telegramSaving, setTelegramSaving] = useState(false);
@@ -121,6 +137,12 @@ export default function SettingsPage() {
         setAdminName(me.fullName);
         setAdminEmail(me.email ?? "");
         setBranding(brand);
+        try {
+          const listed = await api.listAppReleases(token);
+          setReleases(listed.releases);
+        } catch {
+          setReleases([]);
+        }
       } catch (err) {
         const message = err instanceof Error ? err.message : "تعذر تحميل الإعدادات";
         if (message === "SESSION_EXPIRED") {
@@ -344,6 +366,119 @@ export default function SettingsPage() {
       setError(message);
     } finally {
       setVersionsSaving(false);
+    }
+  };
+
+  const refreshReleases = async () => {
+    if (!token) return;
+    setReleasesLoading(true);
+    try {
+      const listed = await api.listAppReleases(token);
+      setReleases(listed.releases);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "فشل تحديث قائمة النسخ";
+      if (message === "SESSION_EXPIRED") {
+        handleSessionExpired();
+        return;
+      }
+      setError(message);
+    } finally {
+      setReleasesLoading(false);
+    }
+  };
+
+  const onUploadFileChange = async (file: File | null) => {
+    setUploadFile(file);
+    setUploadVersion("");
+    if (!file) return;
+    setVersionReading(true);
+    setError(null);
+    try {
+      const { readVersionFromAppPackage } = await import("../../../lib/read-app-package-version");
+      const version = await readVersionFromAppPackage(file);
+      setUploadVersion(version);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "تعذر قراءة رقم الإصدار من الملف";
+      setError(`${message}. يمكنك إدخاله يدويًا إن لزم.`);
+    } finally {
+      setVersionReading(false);
+    }
+  };
+
+  const uploadRelease = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!token || !uploadFile) {
+      setError("اختر ملف التطبيق أولًا.");
+      return;
+    }
+    if (!/^\d+\.\d+\.\d+$/.test(uploadVersion.trim()) || uploadVersion.trim() === "0.0.0") {
+      setError("أدخل رقم إصدار صالح مثل 1.0.28");
+      return;
+    }
+    setReleaseUploading(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await api.uploadAppRelease(token, {
+        app: uploadApp,
+        platform: uploadPlatform,
+        version: uploadVersion.trim(),
+        notes: uploadNotes.trim(),
+        file: uploadFile
+      });
+      const s = result.settings;
+      setDriverAndroidUrl(s.driverAndroidUrl);
+      setDriverIosUrl(s.driverIosUrl);
+      setCoordinatorAndroidUrl(s.coordinatorAndroidUrl);
+      setCoordinatorIosUrl(s.coordinatorIosUrl);
+      setUploadFile(null);
+      setUploadNotes("");
+      setUploadVersion("");
+      await refreshReleases();
+      const appLabel = uploadApp === "driver" ? "السائق" : "المنسق";
+      const platformLabel = uploadPlatform === "android" ? "أندرويد" : "آيفون";
+      setNotice(
+        `تم رفع ${appLabel} ${platformLabel} بالإصدار ${result.release.version}. سيظهر إشعار اختياري للمستخدمين، وللإلزام ارفع الحد الأدنى ثم احفظ.`
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "فشل رفع ملف التطبيق";
+      if (message === "SESSION_EXPIRED") {
+        handleSessionExpired();
+        return;
+      }
+      setError(message);
+    } finally {
+      setReleaseUploading(false);
+    }
+  };
+
+  const removeRelease = async (id: string) => {
+    if (!token) return;
+    if (!window.confirm("حذف هذه النسخة وملفها من السيرفر؟")) return;
+    setDeletingReleaseId(id);
+    setError(null);
+    setNotice(null);
+    try {
+      await api.deleteAppRelease(token, id);
+      const [versions, listed] = await Promise.all([
+        api.getAppVersionSettings(token),
+        api.listAppReleases(token)
+      ]);
+      setDriverAndroidUrl(versions.driverAndroidUrl || "");
+      setDriverIosUrl(versions.driverIosUrl || "");
+      setCoordinatorAndroidUrl(versions.coordinatorAndroidUrl || "");
+      setCoordinatorIosUrl(versions.coordinatorIosUrl || "");
+      setReleases(listed.releases);
+      setNotice("تم حذف النسخة وملفها من السيرفر.");
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "فشل حذف النسخة";
+      if (message === "SESSION_EXPIRED") {
+        handleSessionExpired();
+        return;
+      }
+      setError(message);
+    } finally {
+      setDeletingReleaseId(null);
     }
   };
 
@@ -639,93 +774,188 @@ export default function SettingsPage() {
         <article className="card settings-card settings-card--wide">
           <h3 className="settings-card__title">إيقاف التطبيق عند عدم التحديث</h3>
           <p className="settings-card__hint">
-            إذا كانت نسخة تطبيق السائق أو المنسق أقل من الرقم أدناه يُوقف التطبيق بالكامل حتى يحدّث. استخدم{" "}
-            <strong>0.0.0</strong> لتعطيل الإيقاف الإجباري لتطبيق معيّن. ضع رابط متجر بلاي أو ملف التحميل حتى يعمل زر
-            «تحديث الآن».
+            ارفع ملف النسخة مع <strong>رقم الإصدار</strong> و<strong>ملاحظات</strong> اختيارية. سيظهر إشعار تحديث
+            اختياري للكابتن/المنسق. لفرض التحديث ارفع الحد الأدنى إلى نفس رقم الإصدار واحفظ. احذف النسخ القديمة لتوفير
+            مساحة السيرفر.
           </p>
 
-          <form className="settings-form" onSubmit={submitAppVersions}>
+          <form className="settings-form" onSubmit={uploadRelease}>
             <div className="settings-versions-grid">
-              <div className="settings-versions-col">
-                <h4 className="settings-versions-col__title">تطبيق السائق</h4>
-                <label className="settings-field">
-                  <span>الحد الأدنى للنسخة</span>
-                  <input
-                    className="input-styled"
-                    value={driverMinVersion}
-                    onChange={(e) => setDriverMinVersion(e.target.value)}
-                    placeholder="مثال: 1.0.11"
-                    dir="ltr"
-                  />
-                </label>
-                <label className="settings-field">
-                  <span>رابط أندرويد</span>
-                  <input
-                    className="input-styled"
-                    value={driverAndroidUrl}
-                    onChange={(e) => setDriverAndroidUrl(e.target.value)}
-                    placeholder="https://play.google.com/store/apps/details?id=..."
-                    dir="ltr"
-                  />
-                </label>
-                <label className="settings-field">
-                  <span>رابط آيفون</span>
-                  <input
-                    className="input-styled"
-                    value={driverIosUrl}
-                    onChange={(e) => setDriverIosUrl(e.target.value)}
-                    placeholder="https://apps.apple.com/..."
-                    dir="ltr"
-                  />
-                </label>
-              </div>
-
-              <div className="settings-versions-col">
-                <h4 className="settings-versions-col__title">تطبيق المنسق</h4>
-                <label className="settings-field">
-                  <span>الحد الأدنى للنسخة</span>
-                  <input
-                    className="input-styled"
-                    value={coordinatorMinVersion}
-                    onChange={(e) => setCoordinatorMinVersion(e.target.value)}
-                    placeholder="مثال: 1.0.15"
-                    dir="ltr"
-                  />
-                </label>
-                <label className="settings-field">
-                  <span>رابط أندرويد</span>
-                  <input
-                    className="input-styled"
-                    value={coordinatorAndroidUrl}
-                    onChange={(e) => setCoordinatorAndroidUrl(e.target.value)}
-                    placeholder="https://play.google.com/store/apps/details?id=..."
-                    dir="ltr"
-                  />
-                </label>
-                <label className="settings-field">
-                  <span>رابط آيفون</span>
-                  <input
-                    className="input-styled"
-                    value={coordinatorIosUrl}
-                    onChange={(e) => setCoordinatorIosUrl(e.target.value)}
-                    placeholder="https://apps.apple.com/..."
-                    dir="ltr"
-                  />
-                </label>
-              </div>
+              <label className="settings-field">
+                <span>التطبيق</span>
+                <select
+                  className="input-styled"
+                  value={uploadApp}
+                  onChange={(e) => setUploadApp(e.target.value as "driver" | "coordinator")}
+                  disabled={releaseUploading}
+                >
+                  <option value="driver">السائق / الكابتن</option>
+                  <option value="coordinator">المنسق</option>
+                </select>
+              </label>
+              <label className="settings-field">
+                <span>المنصة</span>
+                <select
+                  className="input-styled"
+                  value={uploadPlatform}
+                  onChange={(e) => setUploadPlatform(e.target.value as "android" | "ios")}
+                  disabled={releaseUploading}
+                >
+                  <option value="android">أندرويد (APK)</option>
+                  <option value="ios">آيفون (IPA)</option>
+                </select>
+              </label>
+              <label className="settings-field">
+                <span>رقم الإصدار (من الملف)</span>
+                <input
+                  className="input-styled"
+                  value={uploadVersion}
+                  onChange={(e) => setUploadVersion(e.target.value)}
+                  placeholder={versionReading ? "جارٍ القراءة من الملف..." : "اختر الملف أولًا"}
+                  dir="ltr"
+                  disabled={releaseUploading || versionReading}
+                  required
+                />
+                <small className="settings-field__hint">
+                  يُقرأ تلقائيًا من داخل ملف APK/IPA (الإصدار الحقيقي للتطبيق).
+                </small>
+              </label>
+              <label className="settings-field">
+                <span>ملف التطبيق</span>
+                <input
+                  className="input-styled"
+                  type="file"
+                  accept={uploadPlatform === "android" ? ".apk,application/vnd.android.package-archive" : ".ipa,application/octet-stream"}
+                  disabled={releaseUploading || versionReading}
+                  onChange={(e) => void onUploadFileChange(e.target.files?.[0] ?? null)}
+                />
+                {versionReading ? (
+                  <small className="settings-field__hint">جارٍ استخراج رقم الإصدار من الملف...</small>
+                ) : uploadFile ? (
+                  <small className="settings-field__hint">{uploadFile.name}</small>
+                ) : null}
+              </label>
             </div>
-
-            <div className="settings-inline-note">
-              النسخة الحالية في المشروع: السائق <strong>1.0.11</strong> — المنسق <strong>1.0.15</strong>. ارفع الحد الأدنى
-              بعد نشر نسخة جديدة لإيقاف النسخ القديمة.
-            </div>
-
+            <label className="settings-field">
+              <span>ملاحظات التحديث (اختياري)</span>
+              <textarea
+                className="input-styled"
+                rows={3}
+                value={uploadNotes}
+                onChange={(e) => setUploadNotes(e.target.value)}
+                placeholder="مثال: إصلاح المسار الحي وتحسين الإشعارات"
+                disabled={releaseUploading}
+              />
+            </label>
             <div className="settings-actions">
-              <button type="submit" className="btn btn-primary" disabled={versionsSaving}>
-                {versionsSaving ? "جارٍ الحفظ..." : "حفظ إعدادات النسخ"}
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={releaseUploading || versionReading || !uploadFile || !uploadVersion.trim()}
+              >
+                {releaseUploading ? "جارٍ الرفع..." : versionReading ? "جارٍ قراءة الإصدار..." : "رفع النسخة"}
               </button>
             </div>
           </form>
+
+          <form className="settings-form" onSubmit={submitAppVersions} style={{ marginTop: 22 }}>
+            <h4 className="settings-versions-col__title">إلزام التحديث (الحد الأدنى)</h4>
+            <div className="settings-versions-grid">
+              <label className="settings-field">
+                <span>حد أدنى — السائق</span>
+                <input
+                  className="input-styled"
+                  value={driverMinVersion}
+                  onChange={(e) => setDriverMinVersion(e.target.value)}
+                  placeholder="0.0.0 لتعطيل الإلزام"
+                  dir="ltr"
+                />
+              </label>
+              <label className="settings-field">
+                <span>حد أدنى — المنسق</span>
+                <input
+                  className="input-styled"
+                  value={coordinatorMinVersion}
+                  onChange={(e) => setCoordinatorMinVersion(e.target.value)}
+                  placeholder="0.0.0 لتعطيل الإلزام"
+                  dir="ltr"
+                />
+              </label>
+              <label className="settings-field">
+                <span>رابط أندرويد الحالي — سائق</span>
+                <input className="input-styled" value={driverAndroidUrl} onChange={(e) => setDriverAndroidUrl(e.target.value)} dir="ltr" />
+              </label>
+              <label className="settings-field">
+                <span>رابط آيفون الحالي — سائق</span>
+                <input className="input-styled" value={driverIosUrl} onChange={(e) => setDriverIosUrl(e.target.value)} dir="ltr" />
+              </label>
+              <label className="settings-field">
+                <span>رابط أندرويد الحالي — منسق</span>
+                <input className="input-styled" value={coordinatorAndroidUrl} onChange={(e) => setCoordinatorAndroidUrl(e.target.value)} dir="ltr" />
+              </label>
+              <label className="settings-field">
+                <span>رابط آيفون الحالي — منسق</span>
+                <input className="input-styled" value={coordinatorIosUrl} onChange={(e) => setCoordinatorIosUrl(e.target.value)} dir="ltr" />
+              </label>
+            </div>
+            <div className="settings-actions">
+              <button type="submit" className="btn btn-primary" disabled={versionsSaving}>
+                {versionsSaving ? "جارٍ الحفظ..." : "حفظ إعدادات الإلزام والروابط"}
+              </button>
+            </div>
+          </form>
+
+          <div style={{ marginTop: 24 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 10 }}>
+              <h4 className="settings-versions-col__title" style={{ margin: 0 }}>
+                النسخ المرفوعة على السيرفر
+              </h4>
+              <button type="button" className="btn" onClick={() => void refreshReleases()} disabled={releasesLoading}>
+                {releasesLoading ? "..." : "تحديث القائمة"}
+              </button>
+            </div>
+            {releases.length === 0 ? (
+              <p className="settings-card__hint">لا توجد نسخ مرفوعة بعد.</p>
+            ) : (
+              <div className="table-wrap">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>التطبيق</th>
+                      <th>المنصة</th>
+                      <th>الإصدار</th>
+                      <th>الحجم</th>
+                      <th>الملاحظات</th>
+                      <th>التاريخ</th>
+                      <th></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {releases.map((row) => (
+                      <tr key={row.id}>
+                        <td>{row.app === "driver" ? "سائق" : "منسق"}</td>
+                        <td>{row.platform === "android" ? "أندرويد" : "آيفون"}</td>
+                        <td dir="ltr">{row.version}</td>
+                        <td>{formatFileSize(row.fileSize)}</td>
+                        <td>{row.notes?.trim() || "—"}</td>
+                        <td>{new Date(row.createdAt).toLocaleString("ar-SY")}</td>
+                        <td>
+                          <button
+                            type="button"
+                            className="btn btn-danger"
+                            disabled={deletingReleaseId === row.id}
+                            onClick={() => void removeRelease(row.id)}
+                          >
+                            {deletingReleaseId === row.id ? "..." : "حذف"}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </article>
 
         <article className="card settings-card">

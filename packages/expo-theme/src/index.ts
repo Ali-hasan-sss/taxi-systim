@@ -11,6 +11,7 @@ export { ThemeProvider, useTheme, useThemedStyles } from "./ThemeProvider";
 export { SystemChrome } from "./SystemChrome";
 export { NetworkOfflineBanner } from "./NetworkOfflineBanner";
 export { ForceUpdateGate } from "./ForceUpdateGate";
+export { OptionalUpdateBanner } from "./OptionalUpdateBanner";
 export { SkeletonBone, SkeletonGroup, themedRefreshProps } from "./Skeleton";
 export { useNetworkOffline } from "./useNetworkOffline";
 export {

@@ -6,8 +6,10 @@ import {
   OrderBroadcastTarget,
   OrderSource,
   OrderStatus,
+  OrderVehicleRequirement,
   Prisma,
   Role,
+  VehicleCondition,
   type VehicleKind
 } from "@prisma/client";
 import { prisma } from "../../shared/prisma";
@@ -751,14 +753,7 @@ export const ordersService = {
         if (!driver) throw new AppError("السائق غير موجود أو غير مفعّل", 404);
         if (driver.isBusy) throw new AppError("السائق مشغول بطلب آخر", 400);
         await assertDriverCanTakeOrder(tx, driver.id, quoteAmount, "dispatcher");
-        if (
-          !driverMatchesOrderAudience(
-            { vehicleRequirement: payload.vehicleRequirement, vehicleCondition: payload.vehicleCondition },
-            driver
-          )
-        ) {
-          throw new AppError("سيارة السائق لا تطابق حالة الطلب أو نوعه", 400);
-        }
+        // إسناد مباشر لسائق واحد — لا نطابق نوع/حالة السيارة
         assignDriver = driver;
       }
 
@@ -787,8 +782,8 @@ export const ordersService = {
           originalAmount: quoteAmount,
           distanceFare,
           notes: payload.notes?.trim() || undefined,
-          vehicleRequirement: payload.vehicleRequirement,
-          vehicleCondition: payload.vehicleCondition,
+          vehicleRequirement: assignDriver ? OrderVehicleRequirement.ANY : payload.vehicleRequirement,
+          vehicleCondition: assignDriver ? VehicleCondition.ANY : payload.vehicleCondition,
           broadcastTarget: payload.broadcastTarget,
           pickupLat: payload.pickupLat,
           pickupLng: payload.pickupLng,
@@ -2109,7 +2104,6 @@ export const ordersService = {
 
     /** مطابقة للطرق قبل المعاملة (شبكة خارجية) لحساب أجرة أدق */
     let precomputedTripMeters: number | null = null;
-    let snappedPathPoints: Array<{ lat: number; lng: number }> | null = null;
     if (
       preview &&
       (preview.source === OrderSource.TELEGRAM || preview.distanceFare) &&
@@ -2134,7 +2128,6 @@ export const ordersService = {
       } else {
         precomputedTripMeters = snapped.meters > 0 ? snapped.meters : deviceMeters;
       }
-      snappedPathPoints = snapped.snappedPoints;
     }
 
     const result = await withDbTransaction(async (tx) => {
@@ -2265,15 +2258,13 @@ export const ordersService = {
     scheduleDriverDebtWorkSync(result.driverId);
     if (result.driverId) {
       rememberTelegramTrip(result.driverId, null);
-      // للعرض: مسار GPS الذي سجّله الجهاز أولاً (يتجنب التفافات الوهمية من OSRM)،
-      // ومسار OSRM فقط إن لم يتوفر أثر جهاز كافٍ.
+      // للعرض: نلتزم فقط بمسار GPS الحقيقي الذي سلكه السائق من الجهاز.
+      // لا نستخدم مسار OSRM للرسم حتى لا يظهر "أقرب مسار" بدل المسار الفعلي.
       const devicePathPoints = point?.pathPoints?.filter(
         (item) => Number.isFinite(item.lat) && Number.isFinite(item.lng)
       );
       if (devicePathPoints && devicePathPoints.length >= 2) {
         await replaceOrderPathFromDevice(result.driverId, orderId, devicePathPoints);
-      } else if (snappedPathPoints && snappedPathPoints.length >= 2) {
-        await replaceOrderPathFromDevice(result.driverId, orderId, snappedPathPoints);
       }
     }
     const promoAmount = toNum(result.discountAmount ?? 0);

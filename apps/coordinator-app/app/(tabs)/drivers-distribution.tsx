@@ -29,8 +29,7 @@ import {
   getSocketOrigin,
   type CoordinatorOrderRow,
   type LiveDriverDto,
-  type LiveDriverSummary,
-  type VehicleCondition
+  type LiveDriverSummary
 } from "../../src/lib/api";
 import { feedback } from "../../src/lib/feedback";
 import { useOrderDraftSignal } from "../../src/lib/order-draft-signal";
@@ -159,7 +158,6 @@ export default function DriversDistributionScreen() {
   const [quickPhone, setQuickPhone] = useState("");
   const [quickAmount, setQuickAmount] = useState("");
   const [quickPricingMode, setQuickPricingMode] = useState<"auto" | "manual">("manual");
-  const [quickCondition, setQuickCondition] = useState<VehicleCondition>("NEW");
   const [quickName, setQuickName] = useState("");
   const [quickNotes, setQuickNotes] = useState("");
 
@@ -878,7 +876,6 @@ export default function DriversDistributionScreen() {
     setQuickPricingMode("manual");
     setQuickName("");
     setQuickNotes("");
-    setQuickCondition(driver.vehicleCondition === "OLD" ? "OLD" : "NEW");
   };
 
   const closeOrderModal = () => {
@@ -984,7 +981,9 @@ export default function DriversDistributionScreen() {
         ...(autoFare ? { distanceFare: true } : { amount }),
         notes: quickNotes.trim() || undefined,
         broadcastTarget: "ALL",
-        vehicleCondition: quickCondition,
+        // إسناد مباشر لسائق واحد — لا حاجة لنوع/حالة السيارة
+        vehicleRequirement: "ANY",
+        vehicleCondition: "ANY",
         assignToDriverId: modalDriver.driverId
       });
       feedback.success(`تم إنشاء الطلب وإسناده إلى ${modalDriver.fullName}.`, "تم الإسناد");
@@ -1227,21 +1226,6 @@ export default function DriversDistributionScreen() {
                     style={styles.input}
                     editable={!submittingOrder}
                   />
-                  <Text style={styles.fieldLabel}>حالة السيارة</Text>
-                  <View style={styles.choiceRow}>
-                    <Pressable
-                      onPress={() => setQuickCondition("NEW")}
-                      style={[styles.choice, quickCondition === "NEW" && styles.choiceOn]}
-                    >
-                      <Text style={[styles.choiceText, quickCondition === "NEW" && styles.choiceTextOn]}>جديدة</Text>
-                    </Pressable>
-                    <Pressable
-                      onPress={() => setQuickCondition("OLD")}
-                      style={[styles.choice, quickCondition === "OLD" && styles.choiceOn]}
-                    >
-                      <Text style={[styles.choiceText, quickCondition === "OLD" && styles.choiceTextOn]}>قديمة</Text>
-                    </Pressable>
-                  </View>
                   <Text style={styles.fieldLabel}>تسعير الطلب</Text>
                   <View style={styles.choiceRow}>
                     <Pressable

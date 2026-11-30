@@ -22,6 +22,25 @@ class MainActivity : ReactActivity() {
     SplashScreenManager.registerOnActivity(this)
     // @generated end expo-splashscreen
     super.onCreate(null)
+    CaptureGuard.syncActivityMode(this)
+  }
+
+  override fun onResume() {
+    super.onResume()
+    CaptureGuard.syncActivityMode(this)
+  }
+
+  override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean) {
+    super.onMultiWindowModeChanged(isInMultiWindowMode)
+    CaptureGuardState.multiWindow = isInMultiWindowMode
+    // لا نضع sticky overlay هنا — التقسيم يُكتشف عبر multiWindow مباشرة
+    if (!isInMultiWindowMode) CaptureGuardState.clearOverlay()
+  }
+
+  override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean) {
+    super.onPictureInPictureModeChanged(isInPictureInPictureMode)
+    CaptureGuardState.pictureInPicture = isInPictureInPictureMode
+    if (!isInPictureInPictureMode) CaptureGuardState.clearOverlay()
   }
 
   /**
@@ -29,8 +48,10 @@ class MainActivity : ReactActivity() {
    * rendering of the component.
    */
   override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-    if (CaptureGuard.touchIsObscured(ev)) {
-      CaptureGuardState.markObscured()
+    val fullyObscured = CaptureGuard.touchIsFullyObscured(ev)
+    CaptureGuardState.onTouchFullyObscured(fullyObscured)
+    if (fullyObscured) {
+      // امنع التفاعل فقط عند تغطية كاملة مؤكدة (تطبيق عائم فوق اللمس)
       return true
     }
     return super.dispatchTouchEvent(ev)

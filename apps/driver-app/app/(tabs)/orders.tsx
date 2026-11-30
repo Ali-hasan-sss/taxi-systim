@@ -53,6 +53,15 @@ function isEnRouteToCustomer(status: string): boolean {
   return status === "EN_ROUTE_TO_CUSTOMER" || status === "ACCEPTED" || status === "ARRIVED";
 }
 
+function formatDistanceAr(meters: number): string {
+  const safe = Math.max(0, Math.round(meters));
+  if (safe < 1000) return `${safe} متر`;
+  const km = Math.floor(safe / 1000);
+  const rem = safe % 1000;
+  if (rem === 0) return `${km} كم`;
+  return `${km} كم و ${rem} متر`;
+}
+
 function cleanPlacePart(value: string | null | undefined): string | null {
   const text = value?.replace(/\s+/g, " ").trim() ?? "";
   if (text.length < 2 || /^[\d\s\-/]+$/.test(text)) return null;
@@ -492,7 +501,7 @@ export default function DriverOrdersTab() {
       if (row.source === "TELEGRAM" || row.distanceFare) {
         const km =
           row.tripDistanceMeters != null && Number.isFinite(row.tripDistanceMeters)
-            ? `${(row.tripDistanceMeters / 1000).toFixed(2)} كم`
+            ? formatDistanceAr(row.tripDistanceMeters)
             : null;
         const fare = Number(row.amount);
         const fareText = Number.isFinite(fare)

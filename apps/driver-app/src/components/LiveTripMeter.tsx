@@ -22,8 +22,13 @@ type Props = {
   orderId: string;
 };
 
-function formatKm(meters: number): string {
-  return (Math.max(0, meters) / 1000).toFixed(2);
+function formatDistanceAr(meters: number): string {
+  const safe = Math.max(0, Math.round(meters));
+  if (safe < 1000) return `${safe} متر`;
+  const km = Math.floor(safe / 1000);
+  const rem = safe % 1000;
+  if (rem === 0) return `${km} كم`;
+  return `${km} كم و ${rem} متر`;
 }
 
 function formatFare(amount: number): string {
@@ -192,8 +197,7 @@ export function LiveTripMeter({ orderId }: Props) {
       <View style={styles.meterRow}>
         <View style={styles.meterCell}>
           <Text style={styles.meterLabel}>المسافة</Text>
-          <Text style={styles.meterValue}>{formatKm(meters)}</Text>
-          <Text style={styles.meterUnit}>كم</Text>
+          <Text style={styles.meterValue}>{formatDistanceAr(meters)}</Text>
         </View>
         <View style={styles.meterCell}>
           <Text style={styles.meterLabel}>الأجرة الآن</Text>

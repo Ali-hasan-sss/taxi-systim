@@ -54,6 +54,15 @@ export async function startDriverBackgroundLocation(trip: boolean): Promise<bool
       if (bg.status !== Location.PermissionStatus.GRANTED) {
         await Location.requestBackgroundPermissionsAsync();
       }
+    } else {
+      const bg = await Location.getBackgroundPermissionsAsync();
+      if (bg.status !== Location.PermissionStatus.GRANTED) {
+        const requestedBg = await Location.requestBackgroundPermissionsAsync();
+        if (requestedBg.status !== Location.PermissionStatus.GRANTED) {
+          // بدون صلاحية الخلفية على أندرويد لن تظهر خدمة الموقع الدائمة.
+          return false;
+        }
+      }
     }
 
     await ensureNotificationPermission();

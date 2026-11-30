@@ -5,7 +5,7 @@ import { Router } from "express";
 import multer from "multer";
 import { requireAuth, requireRole } from "../../shared/auth";
 import type { AuthRequest } from "../../shared/auth";
-import { getAppVersionSettings, updateAppVersionSettings } from "../../shared/app-version";
+import { getAppVersionSettings, updateAppVersionSettings, type MobileAppKind } from "../../shared/app-version";
 import { AppError } from "../../shared/app-error";
 import { prisma } from "../../shared/prisma";
 import { publishOrderDraftPulseEnabled } from "../../shared/order-draft-pulse";
@@ -13,6 +13,14 @@ import { syncAllDriversWorkBlockState, syncDriversUsingGlobalDebtLimit } from ".
 import { accountingService } from "../accounting/accounting.service";
 import { brandingImageUpload } from "./branding-upload";
 import { getBranding, replaceBrandingFile, updateAppName, type BrandingSlot } from "./branding.service";
+import { appReleaseUpload } from "./app-release-upload";
+import {
+  deleteAppRelease,
+  listAppReleases,
+  saveUploadedAppRelease,
+  type AppReleasePlatform
+} from "./app-release.service";
+import { readVersionFromPackageFile } from "./read-package-version";
 
 export const settingsRouter = Router();
 
@@ -250,6 +258,114 @@ settingsRouter.patch("/app-versions", requireAuth, requireRole("ADMIN"), async (
     res.status(400).json({ message });
   }
 });
+
+function uploadAppRelease(req: AuthRequest, res: Response, next: NextFunction) {
+  appReleaseUpload.single("file")(req, res, (err: unknown) => {
+    if (!err) {
+      next();
+      return;
+    }
+    const message =
+      err instanceof multer.MulterError && err.code === "LIMIT_FILE_SIZE"
+        ? "حجم الملف أكبر من المسموح (حتى 300 ميغابايت)"
+        : err instanceof Error
+          ? err.message
+          : "تعذر رفع ملف التطبيق";
+    res.status(400).json({ message });
+  });
+}
+
+settingsRouter.get("/app-versions/releases", requireAuth, requireRole("ADMIN"), async (req: AuthRequest, res, next) => {
+  try {
+    const appRaw = typeof req.query.app === "string" ? req.query.app.trim() : "";
+    const platformRaw = typeof req.query.platform === "string" ? req.query.platform.trim() : "";
+    const app = appRaw === "driver" || appRaw === "coordinator" ? (appRaw as MobileAppKind) : undefined;
+    const platform =
+      platformRaw === "android" || platformRaw === "ios" ? (platformRaw as AppReleasePlatform) : undefined;
+    res.json({ releases: await listAppReleases(apiBaseFromRequest(req), { app, platform }) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+settingsRouter.delete(
+  "/app-versions/releases/:id",
+  requireAuth,
+  requireRole("ADMIN"),
+  async (req: AuthRequest, res, next) => {
+    try {
+      res.json(await deleteAppRelease(req.params.id, apiBaseFromRequest(req)));
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * @openapi
+ * /api/settings/app-versions/upload:
+ *   post:
+ *     tags: [Settings]
+ *     summary: Upload Android APK or iOS IPA with version + notes
+ */
+settingsRouter.post(
+  "/app-versions/upload",
+  requireAuth,
+  requireRole("ADMIN"),
+  uploadAppRelease,
+  async (req: AuthRequest, res, next) => {
+    try {
+      const appRaw = typeof req.body?.app === "string" ? req.body.app.trim() : "";
+      const platformRaw = typeof req.body?.platform === "string" ? req.body.platform.trim() : "";
+      const versionRaw = typeof req.body?.version === "string" ? req.body.version.trim() : "";
+      const notesRaw = typeof req.body?.notes === "string" ? req.body.notes : "";
+      if (appRaw !== "driver" && appRaw !== "coordinator") {
+        throw new AppError("حدّد التطبيق: driver أو coordinator", 400);
+      }
+      if (platformRaw !== "android" && platformRaw !== "ios") {
+        throw new AppError("حدّد المنصة: android أو ios", 400);
+      }
+      if (!req.file?.filename) {
+        throw new AppError("لم يُرفَع ملف التطبيق", 400);
+      }
+      const ext = path.extname(req.file.filename).toLowerCase();
+      if (platformRaw === "android" && ext !== ".apk") {
+        throw new AppError("ملف أندرويد يجب أن يكون بصيغة .apk", 400);
+      }
+      if (platformRaw === "ios" && ext !== ".ipa") {
+        throw new AppError("ملف آيفون يجب أن يكون بصيغة .ipa", 400);
+      }
+
+      const filePath = path.join(req.file.destination, req.file.filename);
+      const packageVersion = await readVersionFromPackageFile(filePath);
+      const version = packageVersion || versionRaw;
+      if (!packageVersion && !versionRaw) {
+        throw new AppError("تعذر قراءة رقم الإصدار من الملف. أدخل الرقم يدويًا.", 400);
+      }
+
+      const result = await saveUploadedAppRelease({
+        app: appRaw as MobileAppKind,
+        platform: platformRaw as AppReleasePlatform,
+        version,
+        notes: notesRaw,
+        filename: req.file.filename,
+        fileSize: req.file.size,
+        apiBase: apiBaseFromRequest(req),
+        updatedByUserId: req.auth?.userId
+      });
+      res.json({ ...result, versionFromPackage: Boolean(packageVersion) });
+    } catch (err) {
+      if (req.file?.filename) {
+        try {
+          fs.unlinkSync(path.join(req.file.destination, req.file.filename));
+        } catch {
+          /* ignore */
+        }
+      }
+      next(err);
+    }
+  }
+);
 
 function apiBaseFromRequest(req: AuthRequest) {
   const proto = req.get("x-forwarded-proto") ?? req.protocol;

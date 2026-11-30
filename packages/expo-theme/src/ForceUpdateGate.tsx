@@ -227,11 +227,24 @@ export function ForceUpdateGate({
               onPress={() => void openStore()}
               disabled={opening}
             >
-              <Text style={styles.primaryBtnText}>{opening ? "جارٍ الفتح..." : "تحديث الآن"}</Text>
+              <Text style={styles.primaryBtnText}>
+                {opening
+                  ? "جارٍ فتح رابط التحديث..."
+                  : Platform.OS === "android"
+                    ? "تحديث الآن — تحميل التطبيق"
+                    : "تحديث الآن"}
+              </Text>
             </Pressable>
           ) : (
             <Text style={styles.hint}>تواصل مع الإدارة لتحميل أحدث نسخة من التطبيق.</Text>
           )}
+          {storeUrl ? (
+            <Text style={styles.hint}>
+              {Platform.OS === "android"
+                ? "سيتم فتح رابط التحميل. بعد اكتمال التنزيل ثبّت الملف واسمح بالتثبيت من مصادر غير معروفة إن طُلب منك."
+                : "سيتم فتح رابط التحديث المعتمد من الإدارة."}
+            </Text>
+          ) : null}
         </View>
       </SafeAreaView>
     </Modal>

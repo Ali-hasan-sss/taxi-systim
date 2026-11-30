@@ -1,7 +1,7 @@
 {
   "name": "@taxi/driver-app",
   "private": true,
-  "version": "1.0.28",
+  "version": "1.0.32",
   "main": "index",
   "scripts": {
     "dev": "expo start --offline --port 8081",

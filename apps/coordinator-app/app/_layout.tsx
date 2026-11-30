@@ -1,4 +1,4 @@
-import { ThemeProvider, useTheme, SystemChrome, KeyboardInsetsProvider, NetworkOfflineBanner, ForceUpdateGate } from "@taxi/expo-theme";
+import { ThemeProvider, useTheme, SystemChrome, KeyboardInsetsProvider, NetworkOfflineBanner, ForceUpdateGate, OptionalUpdateBanner } from "@taxi/expo-theme";
 import { BrandingProvider } from "@taxi/expo-branding";
 import { resolveExpoApiBase } from "@taxi/expo-api-base";
 import Constants from "expo-constants";
@@ -23,6 +23,11 @@ function RootLayoutInner() {
       <StatusBar style={theme.statusBar} />
       <NetworkOfflineBanner />
       <ForceUpdateGate
+        apiBase={resolveExpoApiBase()}
+        app="coordinator"
+        currentVersion={Constants.expoConfig?.version ?? "0.0.0"}
+      />
+      <OptionalUpdateBanner
         apiBase={resolveExpoApiBase()}
         app="coordinator"
         currentVersion={Constants.expoConfig?.version ?? "0.0.0"}

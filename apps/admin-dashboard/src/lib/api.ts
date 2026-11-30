@@ -222,6 +222,19 @@ export interface AppVersionSettings {
   updatedAt?: string;
 }
 
+export interface AppReleaseRow {
+  id: string;
+  app: "driver" | "coordinator" | string;
+  platform: "android" | "ios" | string;
+  version: string;
+  notes: string;
+  filename: string;
+  fileSize: number;
+  url: string;
+  createdByUserId?: string | null;
+  createdAt: string;
+}
+
 export interface BrandingAsset {
   url: string | null;
   version: string | null;
@@ -1231,6 +1244,60 @@ export const api = {
     );
     if (!res.ok) throw new Error(await parseErrorMessage(res, "فشل تحديث إعدادات نسخ التطبيقات"));
     return res.json() as Promise<AppVersionSettings>;
+  },
+
+  async uploadAppRelease(
+    accessToken: string,
+    opts: {
+      app: "driver" | "coordinator";
+      platform: "android" | "ios";
+      version: string;
+      notes?: string;
+      file: File;
+    }
+  ) {
+    const body = new FormData();
+    body.append("app", opts.app);
+    body.append("platform", opts.platform);
+    body.append("version", opts.version);
+    body.append("notes", opts.notes ?? "");
+    body.append("file", opts.file);
+    const res = await authorizedFetch("/settings/app-versions/upload", { method: "POST", body }, accessToken);
+    if (!res.ok) throw new Error(await parseErrorMessage(res, "فشل رفع ملف التطبيق"));
+    return res.json() as Promise<{
+      settings: AppVersionSettings;
+      release: AppReleaseRow;
+      url: string;
+      filename: string;
+      ext: string;
+    }>;
+  },
+
+  async listAppReleases(
+    accessToken: string,
+    opts?: { app?: "driver" | "coordinator"; platform?: "android" | "ios" }
+  ) {
+    const params = new URLSearchParams();
+    if (opts?.app) params.set("app", opts.app);
+    if (opts?.platform) params.set("platform", opts.platform);
+    const qs = params.toString();
+    const res = await authorizedFetch(
+      `/settings/app-versions/releases${qs ? `?${qs}` : ""}`,
+      { method: "GET" },
+      accessToken
+    );
+    if (!res.ok) throw new Error(await parseErrorMessage(res, "فشل جلب قائمة النسخ"));
+    return res.json() as Promise<{ releases: AppReleaseRow[] }>;
+  },
+
+  async deleteAppRelease(accessToken: string, id: string) {
+    const res = await authorizedFetch(
+      `/settings/app-versions/releases/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+      accessToken
+    );
+    if (!res.ok) throw new Error(await parseErrorMessage(res, "فشل حذف النسخة"));
+    return res.json() as Promise<{ ok: true; id: string }>;
   },
 
   async getBrandingSettings(accessToken: string) {

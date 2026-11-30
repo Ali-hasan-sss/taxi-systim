@@ -19,6 +19,7 @@
     "@prisma/client": "^7.8.0",
     "@taxi/config": "workspace:*",
     "@taxi/types": "workspace:*",
+    "app-info-parser": "^1.1.6",
     "bcryptjs": "^2.4.3",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",

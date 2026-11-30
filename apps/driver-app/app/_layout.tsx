@@ -1,4 +1,4 @@
-import { ThemeProvider, useTheme, SystemChrome, KeyboardInsetsProvider, NetworkOfflineBanner, ForceUpdateGate } from "@taxi/expo-theme";
+import { ThemeProvider, useTheme, SystemChrome, KeyboardInsetsProvider, NetworkOfflineBanner, ForceUpdateGate, OptionalUpdateBanner } from "@taxi/expo-theme";
 import { BrandingProvider } from "@taxi/expo-branding";
 import { resolveExpoApiBase } from "@taxi/expo-api-base";
 import Constants from "expo-constants";
@@ -10,6 +10,7 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { ChatSocketProvider } from "../src/chat-socket-context";
 import { BlockSplitScreenOverlay } from "../src/components/BlockSplitScreenOverlay";
+import { DriverForegroundWorkGuard } from "../src/components/DriverForegroundWorkGuard";
 import { ChatIncomingToastHost } from "../src/components/ChatIncomingToastHost";
 import { DriverExitGuard } from "../src/components/DriverExitGuard";
 import { DriverPushBootstrap } from "../src/lib/expo-push";
@@ -29,6 +30,11 @@ function RootLayoutInner() {
         app="driver"
         currentVersion={Constants.expoConfig?.version ?? "0.0.0"}
       />
+      <OptionalUpdateBanner
+        apiBase={resolveExpoApiBase()}
+        app="driver"
+        currentVersion={Constants.expoConfig?.version ?? "0.0.0"}
+      />
       <SystemChrome />
       <DriverPushBootstrap />
       <ChatSocketProvider>
@@ -43,6 +49,7 @@ function RootLayoutInner() {
       <FeedbackHost />
       <DriverExitGuard />
       <BlockSplitScreenOverlay />
+      <DriverForegroundWorkGuard />
     </View>
   );
 }

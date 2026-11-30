@@ -51,6 +51,7 @@ function isExemptPath(path: string, method: string): boolean {
   if (path === "/public/app-config" && method === "GET") return true;
   if (path === "/public/branding" && method === "GET") return true;
   if (path.startsWith("/public/branding/") && method === "GET") return true;
+  if (path.startsWith("/public/app-releases/") && method === "GET") return true;
   if (path === "/public/taxi-request" && method === "POST") return true;
   return false;
 }

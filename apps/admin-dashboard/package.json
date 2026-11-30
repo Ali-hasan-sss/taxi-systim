@@ -13,6 +13,7 @@
     "@taxi/config": "workspace:*",
     "@taxi/types": "workspace:*",
     "@taxi/ui": "workspace:*",
+    "jszip": "^3.10.2",
     "leaflet": "^1.9.4",
     "lucide-react": "^1.17.0",
     "next": "15.5.18",
@@ -25,6 +26,7 @@
     "zustand": "^4.5.5"
   },
   "devDependencies": {
+    "@types/jszip": "^3.4.1",
     "@types/leaflet": "^1.9.21",
     "@types/node": "^22.5.4",
     "@types/react": "^18.3.5",

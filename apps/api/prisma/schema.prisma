@@ -447,6 +447,24 @@ model AppVersionSettings {
   updatedAt              DateTime @updatedAt
 }
 
+/** سجل ملفات تحديث التطبيقات (APK/IPA) مع رقم الإصدار والملاحظات */
+model AppRelease {
+  id              String   @id @default(cuid())
+  /** driver | coordinator */
+  app             String
+  /** android | ios */
+  platform        String
+  version         String
+  notes           String   @default("")
+  filename        String
+  fileSize        Int      @default(0)
+  createdByUserId String?
+  createdAt       DateTime @default(now())
+
+  @@index([app, platform, createdAt])
+  @@index([app, platform, version])
+}
+
 /** لوجو المنصة وخلفيات تطبيقَي السائق والمنسق — تُستبدل الملفات القديمة عند الرفع */
 model BrandingSettings {
   id                              String    @id @default("default")

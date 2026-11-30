@@ -7,6 +7,7 @@ import { requireAuth, requireRole } from "../../shared/auth";
 import { getPublicAppConfig } from "../../shared/app-version";
 import { orderMutationRateLimit } from "../../shared/rate-limit";
 import { getBranding, resolveBrandingFile } from "../settings/branding.service";
+import { mimeForAppRelease, safeAppReleasePath } from "../settings/app-release-upload";
 import { publicController } from "./public.controller";
 
 export const publicRouter = Router();
@@ -60,9 +61,44 @@ publicRouter.get("/app-config", async (_req, res) => {
     res.json(config);
   } catch {
     res.json({
-      driver: { minVersion: "0.0.0", androidUrl: "", iosUrl: "" },
-      coordinator: { minVersion: "0.0.0", androidUrl: "", iosUrl: "" }
+      driver: {
+        minVersion: "0.0.0",
+        androidUrl: "",
+        iosUrl: "",
+        latestAndroidVersion: "",
+        latestAndroidNotes: "",
+        latestIosVersion: "",
+        latestIosNotes: ""
+      },
+      coordinator: {
+        minVersion: "0.0.0",
+        androidUrl: "",
+        iosUrl: "",
+        latestAndroidVersion: "",
+        latestAndroidNotes: "",
+        latestIosVersion: "",
+        latestIosNotes: ""
+      }
     });
+  }
+});
+
+/** تحميل ملف تحديث التطبيق (APK/IPA) — عام لزر التحديث داخل التطبيق */
+publicRouter.get("/app-releases/:filename", async (req, res: Response, next) => {
+  try {
+    const filePath = safeAppReleasePath(req.params.filename ?? "");
+    if (!filePath || !fs.existsSync(filePath)) {
+      res.status(404).json({ message: "ملف التحديث غير موجود" });
+      return;
+    }
+    const filename = path.basename(filePath);
+    res.setHeader("Content-Type", mimeForAppRelease(filename));
+    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    res.sendFile(filePath);
+  } catch (err) {
+    next(err);
   }
 });
 

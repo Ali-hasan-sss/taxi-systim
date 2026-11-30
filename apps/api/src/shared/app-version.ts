@@ -7,6 +7,12 @@ export type AppVersionPolicy = {
   minVersion: string;
   androidUrl: string;
   iosUrl: string;
+  /** أحدث نسخة مرفوعة لأندرويد (للإشعار الاختياري) */
+  latestAndroidVersion: string;
+  latestAndroidNotes: string;
+  /** أحدث نسخة مرفوعة لآيفون */
+  latestIosVersion: string;
+  latestIosNotes: string;
 };
 
 export type PublicAppConfig = {
@@ -104,24 +110,53 @@ export function isValidStoreUrl(value: string): boolean {
   }
 }
 
-function toPolicy(row: {
-  driverMinVersion: string;
-  driverAndroidUrl: string;
-  driverIosUrl: string;
-  coordinatorMinVersion: string;
-  coordinatorAndroidUrl: string;
-  coordinatorIosUrl: string;
-}): PublicAppConfig {
+async function latestReleaseFields(app: MobileAppKind) {
+  const [android, ios] = await Promise.all([
+    prisma.appRelease.findFirst({
+      where: { app, platform: "android" },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      select: { version: true, notes: true }
+    }),
+    prisma.appRelease.findFirst({
+      where: { app, platform: "ios" },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      select: { version: true, notes: true }
+    })
+  ]);
+  return {
+    latestAndroidVersion: android?.version ?? "",
+    latestAndroidNotes: android?.notes ?? "",
+    latestIosVersion: ios?.version ?? "",
+    latestIosNotes: ios?.notes ?? ""
+  };
+}
+
+function toPolicy(
+  row: {
+    driverMinVersion: string;
+    driverAndroidUrl: string;
+    driverIosUrl: string;
+    coordinatorMinVersion: string;
+    coordinatorAndroidUrl: string;
+    coordinatorIosUrl: string;
+  },
+  extras: {
+    driver: Awaited<ReturnType<typeof latestReleaseFields>>;
+    coordinator: Awaited<ReturnType<typeof latestReleaseFields>>;
+  }
+): PublicAppConfig {
   return {
     driver: {
       minVersion: row.driverMinVersion,
       androidUrl: row.driverAndroidUrl,
-      iosUrl: row.driverIosUrl
+      iosUrl: row.driverIosUrl,
+      ...extras.driver
     },
     coordinator: {
       minVersion: row.coordinatorMinVersion,
       androidUrl: row.coordinatorAndroidUrl,
-      iosUrl: row.coordinatorIosUrl
+      iosUrl: row.coordinatorIosUrl,
+      ...extras.coordinator
     }
   };
 }
@@ -136,7 +171,11 @@ export async function getAppVersionSettings() {
 
 export async function getPublicAppConfig(): Promise<PublicAppConfig> {
   const row = await getAppVersionSettings();
-  return toPolicy(row);
+  const [driver, coordinator] = await Promise.all([
+    latestReleaseFields("driver"),
+    latestReleaseFields("coordinator")
+  ]);
+  return toPolicy(row, { driver, coordinator });
 }
 
 export async function updateAppVersionSettings(

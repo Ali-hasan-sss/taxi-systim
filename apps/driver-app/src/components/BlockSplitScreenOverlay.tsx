@@ -1,25 +1,13 @@
 import { useTheme, useThemedStyles } from "@taxi/expo-theme";
 import { useEffect, useState } from "react";
 import { Dimensions, Platform, Text, useWindowDimensions, View } from "react-native";
+import { isLikelySplitScreen } from "../lib/capture-guard";
 import { rtlText } from "../lib/rtl-text";
 
 /**
- * بعض أجهزة الأندرويد تتجاهل resizeableActivity=false.
- * نكتشف تصغير النافذة عن الشاشة الكاملة ونمنع الاستخدام حتى يعود التطبيق ملء الشاشة.
+ * يمنع تقسيم الشاشة / النافذة المصغّرة حتى لو تجاهل الجهاز resizeableActivity=false.
+ * يبقى ظاهرًا حتى يعود الكابتن لملء الشاشة.
  */
-function isLikelySplitScreen(windowWidth: number, windowHeight: number): boolean {
-  if (Platform.OS !== "android") return false;
-  const screen = Dimensions.get("screen");
-  if (screen.width <= 0 || screen.height <= 0) return false;
-
-  const widthRatio = windowWidth / screen.width;
-  const heightRatio = windowHeight / screen.height;
-  // تقسيم جانبي: عرض النافذة ينخفض بوضوح.
-  // تقسيم عمودي / نافذة عائمة مصغّرة: انخفاض الارتفاع بوضوح.
-  // عتبة الارتفاع أعلى قليلاً لالتقاط النوافذ المنبثقة (Pop-up) دون اعتبار لوحة المفاتيح.
-  return widthRatio < 0.9 || heightRatio < 0.62;
-}
-
 export function BlockSplitScreenOverlay() {
   const { theme } = useTheme();
   const window = useWindowDimensions();
@@ -67,6 +55,10 @@ export function BlockSplitScreenOverlay() {
   }));
 
   useEffect(() => {
+    if (Platform.OS !== "android") {
+      setBlocked(false);
+      return;
+    }
     setBlocked(isLikelySplitScreen(window.width, window.height));
   }, [window.height, window.width]);
 
@@ -87,11 +79,11 @@ export function BlockSplitScreenOverlay() {
       <View style={styles.card}>
         <Text style={styles.title}>الشاشة الكاملة مطلوبة</Text>
         <Text style={styles.body}>
-          لا يمكن تشغيل تطبيق الكابتن مع تقسيم الشاشة أو نافذة عائمة مصغّرة. أغلق التطبيق
-          الآخر أو وضع التقسيم، ثم أعد فتح الكابتن بملء الشاشة.
+          لا يمكن استخدام الكابتن مع تقسيم الشاشة أو نافذة مصغّرة. أغلق التطبيق الآخر تمامًا
+          واترك الكابتن بملء الشاشة.
         </Text>
         <Text style={[styles.body, { color: theme.colors.warning }]}>
-          هذا مطلوب لضمان عمل التتبع والإشعارات بشكل صحيح أثناء الرحلة.
+          هذا يمنع تشغيل واتساب أو أي تطبيق آخر بشكل مصغّر فوق الكابتن أثناء العمل.
         </Text>
       </View>
     </View>
