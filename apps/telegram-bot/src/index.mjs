@@ -50,12 +50,7 @@ import {
   suggestSimilarPlaces
 } from "./places-neighborhoods.mjs";
 import { findPlacesInText } from "./places-tartous.mjs";
-import {
-  getVoiceFileId,
-  isVoiceTranscriptionEnabled,
-  synthesizeSpeech,
-  transcribeTelegramVoice
-} from "./voice.mjs";
+import { getVoiceFileId, isVoiceTranscriptionEnabled, transcribeTelegramVoice } from "./voice.mjs";
 
 function stripWrappingQuotes(value) {
   const trimmed = String(value ?? "").trim();
@@ -1539,73 +1534,10 @@ async function callTelegram(method, body) {
   return payload.result;
 }
 
-/** لما الزبون يبعت فويس — نرد فويس وما منكتب اللي سمعناه */
-const voiceReplyChats = new Set();
-
-function beginVoiceReply(chatId) {
-  voiceReplyChats.add(String(chatId));
-}
-
-function endVoiceReply(chatId) {
-  voiceReplyChats.delete(String(chatId));
-}
-
-function wantsVoiceReply(chatId) {
-  return voiceReplyChats.has(String(chatId));
-}
-
-function plainTextForSpeech(value) {
-  return String(value ?? "")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&quot;/gi, '"')
-    .replace(/[🎧📍🏁📱🚗✨📝💰➕✅❌⚠️📌👇]+/gu, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-async function sendTelegramVoice(chatId, audioBuf, replyMarkup) {
-  const form = new FormData();
-  form.append("chat_id", String(chatId));
-  form.append("voice", new Blob([audioBuf], { type: "audio/ogg" }), "reply.ogg");
-  if (replyMarkup != null) {
-    form.append("reply_markup", JSON.stringify(replyMarkup));
-  }
-  const res = await fetch(`https://api.telegram.org/bot${token}/sendVoice`, {
-    method: "POST",
-    body: form
-  });
-  const payload = await res.json().catch(() => ({}));
-  if (!res.ok || payload.ok === false) {
-    throw new Error(payload.description || "Telegram sendVoice failed");
-  }
-  return payload.result;
-}
-
 async function say(chatId, text, replyMarkup) {
-  const raw = String(text ?? "");
-  const plain = plainTextForSpeech(raw);
-  const keyboardOnly = !plain || plain === "…" || /^👇+$/u.test(plain);
-
-  // رد فويس على فويس — بدون كتابة نص الرد (الأزرار تبقى برسالة قصيرة)
-  if (wantsVoiceReply(chatId) && !keyboardOnly && isVoiceTranscriptionEnabled()) {
-    try {
-      await callTelegram("sendChatAction", { chat_id: chatId, action: "record_voice" }).catch(() => {});
-      const audio = await synthesizeSpeech(plain);
-      await sendTelegramVoice(chatId, audio, replyMarkup ?? undefined);
-      return;
-    } catch (error) {
-      console.error("[telegram] tts", error);
-      // سقوط للنص إذا فشل الصوت
-    }
-  }
-
   const body = {
     chat_id: chatId,
-    text: raw,
+    text: String(text ?? ""),
     parse_mode: "HTML"
   };
   if (replyMarkup != null) body.reply_markup = replyMarkup;
@@ -2064,7 +1996,7 @@ async function handle(message) {
     return;
   }
 
-  // فويس / تسجيل صوتي → تفريغ صامت ثم رد فويس (بدون كتابة اللي انسمع)
+  // فويس → تفريغ لنص، والرد دائمًا كتابة
   if (!text && voiceFileId) {
     if (!isVoiceTranscriptionEnabled()) {
       await say(
@@ -2074,13 +2006,11 @@ async function handle(message) {
       );
       return;
     }
-    beginVoiceReply(chatId);
     try {
-      await callTelegram("sendChatAction", { chat_id: chatId, action: "record_voice" }).catch(() => {});
+      await callTelegram("sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => {});
       text = await transcribeTelegramVoice({ token, fileId: voiceFileId });
       console.info("[telegram] voice transcript", chatId, text);
     } catch (error) {
-      endVoiceReply(chatId);
       const reason = error instanceof Error ? error.message : "ما قدرت أفهم الفويس";
       console.error("[telegram] voice", error);
       await say(
@@ -2092,7 +2022,6 @@ async function handle(message) {
     }
   }
 
-  try {
   if (text === "/start" || isCancel(text)) {
     await showMenu(
       chatId,
@@ -2320,9 +2249,6 @@ async function handle(message) {
       return;
     }
     await finalizeConfirmedOrder(chatId, draft);
-  }
-  } finally {
-    endVoiceReply(chatId);
   }
 }
 

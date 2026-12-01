@@ -1,14 +1,13 @@
 /**
  * تعلّم الحارات والمعالم من خانة «من» (pickupAddress) في الطلبات.
  *
- * على السيرفر / محليًا:
+ * على السيرفر / محليًا (افتراضي = كل الطلبات، كل العناوين):
  *   pnpm --filter @taxi/telegram-bot places:learn
- *   pnpm --filter @taxi/telegram-bot places:learn -- --days=30
- *   pnpm --filter @taxi/telegram-bot places:learn -- --apply
- *   pnpm --filter @taxi/telegram-bot places:learn -- --days=45 --min=2 --apply
+ *   pnpm --filter @taxi/telegram-bot places:learn -- --apply --scrub-weak --promote-unknown
+ *   pnpm --filter @taxi/telegram-bot places:learn -- --days=30 --min=2   # آخر شهر فقط
+ *   pnpm --filter @taxi/telegram-bot places:learn -- --all --min=1 --apply
  *
  * يحتاج DATABASE_URL في .env (نفس قاعدة الـ API).
- * افتراضي: تقرير فقط (dry-run). مع --apply يحدّث data/neighborhoods.json
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -65,24 +64,33 @@ const DATA_FILE = path.join(botRoot, "data/neighborhoods.json");
 const REPORT_FILE = path.join(botRoot, "data/pickup-learn-report.json");
 
 function parseArgs(argv) {
+  // افتراضي: كل الطلبات عبر الزمن، بلا حد أقصى للعناوين، min=1
   const out = {
-    days: 30,
-    min: 3,
-    limit: 20000,
+    days: 0,
+    min: 1,
+    limit: 0,
     apply: false,
     scrubWeak: false,
     promoteUnknown: false,
-    promoteMin: 40,
-    databaseUrl: null
+    promoteMin: 2,
+    databaseUrl: null,
+    all: true
   };
   for (const a of argv) {
+    if (!a || a === "--") continue;
     if (a === "--apply") out.apply = true;
     else if (a === "--scrub-weak") out.scrubWeak = true;
     else if (a === "--promote-unknown") out.promoteUnknown = true;
-    else if (a.startsWith("--days=")) out.days = Math.max(1, Number(a.slice(7)) || 30);
-    else if (a.startsWith("--min=")) out.min = Math.max(1, Number(a.slice(6)) || 3);
-    else if (a.startsWith("--limit=")) out.limit = Math.max(100, Number(a.slice(8)) || 20000);
-    else if (a.startsWith("--promote-min=")) out.promoteMin = Math.max(5, Number(a.slice(14)) || 40);
+    else if (a === "--all") {
+      out.all = true;
+      out.days = 0;
+      out.limit = 0;
+    } else if (a.startsWith("--days=")) {
+      out.days = Math.max(0, Number(a.slice(7)) || 0);
+      out.all = out.days === 0;
+    } else if (a.startsWith("--min=")) out.min = Math.max(1, Number(a.slice(6)) || 1);
+    else if (a.startsWith("--limit=")) out.limit = Math.max(0, Number(a.slice(8)) || 0);
+    else if (a.startsWith("--promote-min=")) out.promoteMin = Math.max(1, Number(a.slice(14)) || 2);
     else if (a.startsWith("--database-url=")) out.databaseUrl = stripQuotes(a.slice("--database-url=".length));
   }
   return out;
@@ -140,11 +148,14 @@ function guessKind(name) {
 
 /** معلم ضعيف/فضفاض ما ينضاف لوحده */
 function isWeakLandmark(name) {
-  const p = cleanPlace(name);
+  const p = cleanPlace(name).replace(/[🔴🟡🟢⭐️✨📍]+/gu, "").trim();
   if (!p || p.length < 3) return true;
-  if (p.length > 60) return true;
-  if (/^(مول|صيدلية|روضة|مدرسة|جامع|مطعم|مقهى|سوق|دوار|برج|محطة|كراج)$/u.test(p)) return true;
-  if (/^(خلف|ورا|قدام|مقابل|جنب|عند|قبل|بعد|نزلة|طلعة)\b/u.test(p)) return true;
+  if (p.length > 70) return true;
+  if (/^(مول|صيدلية|روضة|مدرسة|جامع|مطعم|مقهى|سوق|دوار|برج|محطة|كراج|القديم|الجديد|مقابل|جانب)$/u.test(p)) {
+    return true;
+  }
+  if (/^(خلف|ورا|قدام|مقابل|جنب|عند|قبل|بعد|نزلة|طلعة|باتجاه|مدخل)\b/u.test(p)) return true;
+  if (/قبل\s+كازية|ب\s*\d+\s*بنايات|حديثة\s*ونضيفة|نظيفة|نضيفة/u.test(p)) return true;
   if (/^(حي|الحي)\s+/u.test(p) && p.split(/\s+/).length <= 2) return true;
   return false;
 }
@@ -197,13 +208,43 @@ function landmarkExists(neighborhood, landmarkName) {
   });
 }
 
+function findLandmarkInFile(list, text) {
+  const nText = normKey(
+    String(text ?? "")
+      .trim()
+      .replace(/\s*\([^)]*\)\s*$/u, "")
+      .split(/\s*[—\-–]/u)[0]
+      .trim()
+  );
+  if (!nText || nText.length < 2) return null;
+  let best = null;
+  let bestLen = 0;
+  for (const n of list) {
+    for (const lm of n.landmarks || []) {
+      const keys = [lm.name, ...(lm.aliases || [])].map(normKey).filter((k) => k.length >= 3);
+      for (const key of keys) {
+        if (nText === key || (key.length >= 4 && (nText.includes(key) || key.includes(nText)))) {
+          if (key.length > bestLen) {
+            best = { landmark: lm, neighborhood: n };
+            bestLen = key.length;
+          }
+        }
+      }
+    }
+  }
+  return best;
+}
+
 function detectAreaInsideText(list, text) {
   const nText = normKey(text);
   let best = null;
   let bestLen = 0;
+  // كلمات عامة ممنوعة كمفتاح حارة داخل نص (تسبب تعلّم غلط)
+  const bannedKeys = new Set(["مشفى", "مستشفى", "كراج", "الكراج", "محطة", "سوق", "دوار", "حي"]);
   for (const n of list) {
-    // لا تستخدم aliases قصيرة جدًا داخل نص طويل (تفادي تطابق غلط)
-    const keys = [n.name, ...(n.aliases || [])].map(normKey).filter((k) => k.length >= 4);
+    const keys = [n.name, ...(n.aliases || [])]
+      .map(normKey)
+      .filter((k) => k.length >= 5 && !bannedKeys.has(k));
     for (const key of keys) {
       if (nText.includes(key) && key.length > bestLen) {
         best = { neighborhood: n, key };
@@ -301,23 +342,34 @@ async function main() {
   const client = new pg.Client({ connectionString: databaseUrl });
   await client.connect();
 
-  const since = new Date(Date.now() - opts.days * 24 * 60 * 60 * 1000);
-  console.log(`📥 جلب الطلبات منذ ${since.toISOString().slice(0, 10)} (آخر ${opts.days} يوم)...`);
+  const useAllTime = !opts.days || opts.days <= 0 || opts.all;
+  const since = useAllTime ? null : new Date(Date.now() - opts.days * 24 * 60 * 60 * 1000);
+  console.log(
+    useAllTime
+      ? "📥 جلب كل عناوين «من» من كل الطلبات (بدون حد زمني)..."
+      : `📥 جلب الطلبات منذ ${since.toISOString().slice(0, 10)} (آخر ${opts.days} يوم)...`
+  );
 
-  const { rows } = await client.query(
-    `
+  const params = [];
+  let sql = `
     SELECT "pickupAddress" AS pickup, COUNT(*)::int AS cnt
     FROM "Order"
-    WHERE "createdAt" >= $1
-      AND "pickupAddress" IS NOT NULL
+    WHERE "pickupAddress" IS NOT NULL
       AND LENGTH(TRIM("pickupAddress")) >= 2
-    GROUP BY "pickupAddress"
-    ORDER BY cnt DESC, pickup ASC
-    LIMIT $2
-    `,
-    [since, opts.limit]
-  );
+  `;
+  if (since) {
+    params.push(since);
+    sql += ` AND "createdAt" >= $${params.length}`;
+  }
+  sql += ` GROUP BY "pickupAddress" ORDER BY cnt DESC, pickup ASC`;
+  if (opts.limit > 0) {
+    params.push(opts.limit);
+    sql += ` LIMIT $${params.length}`;
+  }
+
+  const { rows } = await client.query(sql, params);
   await client.end();
+  console.log(`   عناوين فريدة: ${rows.length} — مجموع تكرار: ${rows.reduce((s, r) => s + Number(r.cnt || 0), 0)}`);
 
   if (!fs.existsSync(DATA_FILE)) {
     console.error("❌ ملف الأحياء غير موجود:", DATA_FILE);
@@ -337,19 +389,37 @@ async function main() {
     { name: "البرج الأخضر", aliases: ["البرج الاخضر", "برج اخضر"], kind: "معلم" },
     { name: "برج شاهين", aliases: ["شاهين"], kind: "معلم" },
     { name: "سوق الهال", aliases: ["الهال"], kind: "سوق" },
-    { name: "الإنشاءات", aliases: ["الانشاءات", "انشاءات"], kind: "معلم" }
+    { name: "الإنشاءات", aliases: ["الانشاءات", "انشاءات"], kind: "معلم" },
+    { name: "منير ديب", aliases: [], kind: "معلم" },
+    { name: "المحكمة", aliases: ["محكمة طرطوس"], kind: "معلم" },
+    { name: "سوق الباعة", aliases: ["الباعة"], kind: "سوق" },
+    { name: "المنطقة الحرة", aliases: ["منطقه حره", "الحرة"], kind: "معلم" },
+    { name: "التجمع الشرقي", aliases: [], kind: "معلم" },
+    { name: "حي السجن", aliases: ["السجن"], kind: "معلم" }
   ]);
-  ensureFamousArea(neighborhoods, "الكراج الجديد", ["كراج جديد", "الكراج", "باب الكراج الجديد", "كراج طرطوس"], []);
+  ensureFamousArea(neighborhoods, "الكراج الجديد", ["كراج جديد", "باب الكراج الجديد", "كراج طرطوس"], []);
   ensureFamousArea(neighborhoods, "حي الغدير", ["الغدير", "غدير"], [
     { name: "معهد أوغاريت", aliases: ["معهد اوغاريت", "اوغاريت", "أوغاريت"], kind: "مدرسة" }
   ]);
-  ensureFamousArea(neighborhoods, "المشافي", ["مشفى", "مستشفى"], [
+  ensureFamousArea(neighborhoods, "المشافي", ["منطقة المشافي"], [
     { name: "مشفى الكندي", aliases: ["الكندي", "مشفى كندى"], kind: "مشفى" },
-    { name: "المشفى الوطني", aliases: ["الوطني", "مشفى وطني"], kind: "مشفى" }
+    { name: "المشفى الوطني", aliases: ["الوطني", "مشفى وطني"], kind: "مشفى" },
+    { name: "مشفى المشرق", aliases: ["المشرق"], kind: "مشفى" },
+    { name: "مشفى المنى", aliases: ["المنى", "منى"], kind: "مشفى" },
+    { name: "مشفى الأطفال", aliases: ["الاطفال", "الأطفال"], kind: "مشفى" },
+    { name: "مشفى التوليد", aliases: ["التوليد"], kind: "مشفى" },
+    { name: "مشفى الباسل", aliases: ["الباسل"], kind: "مشفى" },
+    { name: "مشفى الرازي", aliases: ["الرازي"], kind: "مشفى" },
+    { name: "مشفى الحكمة", aliases: ["الحكمه", "الحكمة"], kind: "مشفى" },
+    { name: "مشفى الطب الحديث", aliases: ["الطب الحديث", "طبي حديث", "الطبي الحديث"], kind: "مشفى" },
+    { name: "مشفى جورية", aliases: ["جوريه", "جورية"], kind: "مشفى" }
   ]);
   ensureFamousArea(neighborhoods, "البورتو", ["بورتو", "porto"], []);
   ensureFamousArea(neighborhoods, "جامع الحسين", ["الحسين"], [
     { name: "جامع الحسين", aliases: [], kind: "جامع" }
+  ]);
+  ensureFamousArea(neighborhoods, "السكن الشبابي", ["سكن شبابي"], [
+    { name: "السكن الشبابي الساحة الأولى", aliases: ["السكن الشبابي الساحة الاولى", "الساحة الاولى"], kind: "معلم" }
   ]);
 
   let scrubbed = 0;
@@ -363,6 +433,7 @@ async function main() {
     junk: 0,
     matchedAreaOnly: 0,
     matchedLandmark: 0,
+    alreadyKnown: 0,
     parsedDash: 0,
     unknown: 0,
     addedLandmarks: 0,
@@ -381,6 +452,13 @@ async function main() {
     const cnt = Number(row.cnt || 0);
     if (isJunkPickup(pickup)) {
       totals.junk += cnt;
+      continue;
+    }
+
+    // معلم معروف مسبقًا بالملف → لا تعيد إضافته ولا تعتبره unknown
+    const knownLm = findLandmarkInFile(neighborhoods, pickup);
+    if (knownLm?.landmark?.name) {
+      totals.alreadyKnown += cnt;
       continue;
     }
 
@@ -409,9 +487,13 @@ async function main() {
 
     if (!areaName) {
       const asArea = findNeighborhoodInFile(neighborhoods, pickup);
-      if (asArea && normKey(asArea.name) === normKey(pickup)) {
-        totals.matchedAreaOnly += cnt;
-        continue;
+      if (asArea) {
+        const head = normKey(pickup);
+        const keys = [asArea.name, ...(asArea.aliases || [])].map(normKey);
+        if (keys.some((k) => k === head)) {
+          totals.matchedAreaOnly += cnt;
+          continue;
+        }
       }
       unknownFreq.set(pickup, (unknownFreq.get(pickup) || 0) + cnt);
       totals.unknown += cnt;
@@ -466,34 +548,39 @@ async function main() {
     }
   }
 
-  const unknownTop = [...unknownFreq.entries()]
+  const unknownAll = [...unknownFreq.entries()]
     .sort((a, b) => b[1] - a[1])
-    .slice(0, 80)
     .map(([pickup, count]) => ({ pickup, count }));
+  const unknownTop = unknownAll.slice(0, 100);
 
-  // ترقية العناوين الشائعة جدًا بدون حارة → منطقة/معلم مستقل
+  // ترقية كل العناوين المجهولة المتكررة → معالم شائعة (مو بس أول 80)
   if (opts.promoteUnknown || opts.apply) {
     const famous = ensureFamousArea(neighborhoods, "معالم شائعة", ["معلم شائع"], []);
-    for (const u of unknownTop) {
+    for (const u of unknownAll) {
       if (u.count < opts.promoteMin) continue;
       if (isWeakLandmark(u.pickup)) continue;
-      if (findNeighborhoodInFile(neighborhoods, u.pickup)) continue;
-      if (landmarkExists(famous, u.pickup)) continue;
-      if (opts.apply || opts.promoteUnknown) {
-        famous.landmarks.push({
-          name: u.pickup,
-          aliases: [],
-          kind: guessKind(u.pickup)
-        });
-        totals.promotedUnknown += 1;
+      if (findLandmarkInFile(neighborhoods, u.pickup)) continue;
+      if (findNeighborhoodInFile(neighborhoods, u.pickup)) {
+        const area = findNeighborhoodInFile(neighborhoods, u.pickup);
+        const head = normKey(u.pickup);
+        const keys = [area.name, ...(area.aliases || [])].map(normKey);
+        if (keys.some((k) => k === head)) continue;
       }
+      if (landmarkExists(famous, u.pickup)) continue;
+      famous.landmarks.push({
+        name: u.pickup.slice(0, 120),
+        aliases: [],
+        kind: guessKind(u.pickup)
+      });
+      totals.promotedUnknown += 1;
     }
   }
 
   const report = {
     generatedAt: new Date().toISOString(),
-    since: since.toISOString(),
-    days: opts.days,
+    since: since ? since.toISOString() : null,
+    days: opts.days || "all",
+    allTime: !since,
     minCount: opts.min,
     applied: opts.apply,
     scrubWeak: opts.scrubWeak,
@@ -517,11 +604,12 @@ async function main() {
   console.log(`   مجموعات عناوين: ${totals.groups}`);
   console.log(`   مجموع طلبات: ${totals.orders}`);
   console.log(`   متجاهل (junk/شخصي/GPS): ${totals.junk}`);
+  console.log(`   معروف مسبقًا بالملف: ${totals.alreadyKnown}`);
   console.log(`   غير معروف حارة: ${totals.unknown}`);
   console.log(`   مقترحات معالم (عدّ ≥ ${opts.min}): ${proposals.length}`);
   console.log(`   معالم ضعيفة متجاهلة: ${totals.skippedWeak}`);
   console.log(`   تنظيف ضعيف من الملف: ${totals.scrubbedWeak}`);
-  console.log(`   ترقية unknowns: ${totals.promotedUnknown}`);
+  console.log(`   ترقية unknowns (≥${opts.promoteMin}): ${totals.promotedUnknown}`);
   console.log(
     `   ${opts.apply ? `تمت إضافة معالم: ${totals.addedLandmarks}` : "وضع معاينة — للتطبيق: --apply [--scrub-weak]"}`
   );
