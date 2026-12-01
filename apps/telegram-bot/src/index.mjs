@@ -45,7 +45,9 @@ import {
   formatLandmarkSuggestions,
   isKnownLandmark,
   learnLandmarkInNeighborhood,
-  pickSuggestedLandmark
+  pickSuggestedLandmark,
+  resolveKnownPickup,
+  suggestSimilarPlaces
 } from "./places-neighborhoods.mjs";
 import { findPlacesInText } from "./places-tartous.mjs";
 import {
@@ -130,6 +132,8 @@ function serializeDraft(draft) {
     pickupPrecise,
     waitingPickupDetail,
     waitingUnknownArea,
+    waitingPlaceConfirm,
+    placeSuggestions,
     carTypeSettled,
     vehicleRequirement,
     vehicleCondition,
@@ -152,6 +156,8 @@ function serializeDraft(draft) {
     pickupPrecise,
     waitingPickupDetail,
     waitingUnknownArea: Boolean(waitingUnknownArea),
+    waitingPlaceConfirm: Boolean(waitingPlaceConfirm),
+    placeSuggestions: Array.isArray(placeSuggestions) ? placeSuggestions.slice(0, 3) : undefined,
     carTypeSettled: Boolean(carTypeSettled),
     vehicleRequirement: vehicleRequirement || null,
     vehicleCondition: vehicleCondition || "ANY",
@@ -309,6 +315,15 @@ function unknownAreaInline() {
   return inlineKeyboard([[ibtn("🤷 ما بعرف / كمّل الطلب", "area_skip")]]);
 }
 
+function placeConfirmInline(suggestions = []) {
+  const rows = (suggestions || []).slice(0, 3).map((s, i) => {
+    const title = String(s.landmark || s.label || "").slice(0, 28);
+    return [ibtn(`✅ قصدك: ${title}`, `place_yes_${i}`)];
+  });
+  rows.push([ibtn("✍️ لا، كمّل كما كتبت", "place_no")]);
+  return inlineKeyboard(rows);
+}
+
 function confirmInline() {
   return inlineKeyboard([[ibtn(CONFIRM, "confirm")], [ibtn("❌ إلغاء", "cancel")]]);
 }
@@ -328,9 +343,101 @@ function shouldAskUnknownArea(pickup) {
   if (isPersonalPlace(pickup)) return false;
   if (isBroadAreaPlace(pickup)) return false;
   if (/[—\-–]/.test(String(pickup))) return false;
-  if (isKnownLandmark(pickup)) return false;
+  if (isKnownLandmark(pickup) || resolveKnownPickup(pickup)) return false;
   if (findNeighborhood(pickup)) return false;
   return true;
+}
+
+function applySuggestedPlace(draft, suggestion) {
+  if (!suggestion) return;
+  if (suggestion.neighborhood && suggestion.landmark) {
+    const same =
+      String(suggestion.landmark).trim() === String(suggestion.neighborhood).trim();
+    draft.pickup = same
+      ? suggestion.neighborhood
+      : `${suggestion.landmark} — ${suggestion.neighborhood}`;
+    draft.pickupPrecise = !same || !isBroadAreaPlace(suggestion.neighborhood);
+  } else if (suggestion.label) {
+    draft.pickup = suggestion.label;
+    draft.pickupPrecise = !isBroadAreaPlace(suggestion.label);
+  }
+  draft.waitingPlaceConfirm = false;
+  draft.placeSuggestions = undefined;
+  draft.waitingUnknownArea = false;
+}
+
+async function askPlaceConfirm(chatId, draft, suggestions) {
+  draft.step = "place_confirm";
+  draft.waitingPlaceConfirm = true;
+  draft.placeSuggestions = suggestions.slice(0, 3);
+  draft.pickupPrecise = true;
+  drafts.set(chatId, draft);
+  clearedReplyKb.delete(chatId);
+  const typed = esc(String(draft.pickup || "").split(/\s*[—\-–]/u)[0].trim());
+  const top = suggestions[0];
+  const body =
+    suggestions.length === 1
+      ? `📍 كتبت «${typed}»\nقصدك <b>${esc(top.label)}</b>؟`
+      : `📍 كتبت «${typed}» — أقرب أماكن:\n${suggestions
+          .map((s, i) => `${i + 1}) ${esc(s.label)}`)
+          .join("\n")}\nأي واحد قصدك؟`;
+  await sayForTyping(chatId, body, placeConfirmInline(suggestions));
+}
+
+/**
+ * بعد تثبيت نص الانطلاق: معروف → كمّل | اشتباه إملائي → أكّد | وإلا اسأل الحارة
+ */
+async function continueAfterPickupText(chatId, draft) {
+  const known = resolveKnownPickup(draft.pickup);
+  if (known?.pickup) {
+    draft.pickup = known.pickup;
+    draft.pickupPrecise = known.precise;
+    draft.waitingUnknownArea = false;
+    draft.waitingPlaceConfirm = false;
+    if (known.precise) attachNeighborhoodArea(draft);
+    syncDraftStep(draft);
+    drafts.set(chatId, draft);
+    if (needsPickupDetail(draft)) {
+      await askPickupDetail(chatId, draft);
+      return;
+    }
+    await advanceOrderFlow(chatId, draft);
+    return;
+  }
+
+  attachNeighborhoodArea(draft);
+  if (needsPickupDetail(draft)) {
+    await askPickupDetail(chatId, draft);
+    return;
+  }
+
+  const suggestions = suggestSimilarPlaces(draft.pickup, 3).filter((s) => s.score >= 0.74);
+  if (suggestions.length) {
+    const top = suggestions[0];
+    const second = suggestions[1];
+    const clearWinner = top.score >= 0.9 && (!second || top.score - second.score >= 0.06);
+    if (clearWinner) {
+      // قريب جدًا: ثبّت واذكر التصحيح بجملة قصيرة
+      applySuggestedPlace(draft, top);
+      syncDraftStep(draft);
+      drafts.set(chatId, draft);
+      await say(chatId, `📍 تمام، اعتبرناها <b>${esc(top.label)}</b>.`);
+      if (needsPickupDetail(draft)) {
+        await askPickupDetail(chatId, draft);
+        return;
+      }
+      await advanceOrderFlow(chatId, draft);
+      return;
+    }
+    await askPlaceConfirm(chatId, draft, suggestions);
+    return;
+  }
+
+  if (shouldAskUnknownArea(draft.pickup)) {
+    await askUnknownArea(chatId, draft);
+    return;
+  }
+  await advanceOrderFlow(chatId, draft);
 }
 
 async function finishUnknownAreaAndContinue(chatId, draft) {
@@ -455,6 +562,9 @@ function effectiveDropoff(draft) {
 function keyboardForDraft(draft, chatId) {
   if (!draft.pickup || unresolvedPlace(draft.pickup)) return placeAskKeyboard;
   if (needsPickupDetail(draft) || draft.step === "pickup_detail") return placeAskKeyboard;
+  if (draft.waitingPlaceConfirm || draft.step === "place_confirm") {
+    return placeConfirmInline(draft.placeSuggestions || []);
+  }
   if (draft.waitingUnknownArea || draft.step === "unknown_area") return unknownAreaInline();
   if (!draft?.phone) return phoneInlineFor(chatId != null ? getCustomerMemory(chatId) : null);
   if (!draft.carTypeSettled || draft.step === "car_type") return carTypeInline();
@@ -552,6 +662,10 @@ function syncDraftStep(draft) {
     draft.waitingPickupDetail = true;
     return;
   }
+  if (draft.waitingPlaceConfirm) {
+    draft.step = "place_confirm";
+    return;
+  }
   if (draft.waitingUnknownArea) {
     draft.step = "unknown_area";
     return;
@@ -627,6 +741,10 @@ async function advanceOrderFlow(chatId, draft) {
   }
   if (draft.step === "pickup_detail") {
     await askPickupDetail(chatId, draft);
+    return;
+  }
+  if (draft.step === "place_confirm" || draft.waitingPlaceConfirm) {
+    await askPlaceConfirm(chatId, draft, draft.placeSuggestions || suggestSimilarPlaces(draft.pickup, 3));
     return;
   }
   if (draft.step === "unknown_area" || draft.waitingUnknownArea) {
@@ -992,6 +1110,8 @@ async function handleAiText(chatId, message, text) {
     draft.pickupPrecise = false;
     draft.waitingPickupDetail = false;
     draft.waitingUnknownArea = false;
+    draft.waitingPlaceConfirm = false;
+    draft.placeSuggestions = undefined;
     draft.pickupAmbiguous = false;
     draft.pickupCandidates = undefined;
     draft.carTypeSettled = false;
@@ -1053,26 +1173,72 @@ async function handleAiText(chatId, message, text) {
       draft.pickupAmbiguous = false;
       draft.pickupCandidates = undefined;
       draft.waitingUnknownArea = false;
+      draft.waitingPlaceConfirm = false;
+      draft.placeSuggestions = undefined;
       applyAiFields(draft, localShot, toWesternDigits, memory);
-      if (isPersonalPlace(draft.pickup) || !isBroadAreaPlace(draft.pickup)) {
+      if (isPersonalPlace(draft.pickup)) {
         draft.pickupPrecise = true;
         draft.waitingPickupDetail = false;
-        attachNeighborhoodArea(draft);
-      } else {
+      } else if (isBroadAreaPlace(draft.pickup)) {
         draft.pickupPrecise = false;
+      } else {
+        draft.pickupPrecise = true;
+        draft.waitingPickupDetail = false;
       }
       syncDraftStep(draft);
       drafts.set(chatId, draft);
       pushAiHistory(draft, text, `تمام، الانطلاق: ${draft.pickup}`);
-      if (needsPickupDetail(draft)) {
-        await askPickupDetail(chatId, draft);
-      } else if (shouldAskUnknownArea(draft.pickup)) {
+      await continueAfterPickupText(chatId, draft);
+      return true;
+    }
+  }
+
+  // تأكيد «قصدك …؟» بعد اشتباه إملائي
+  if (draft.waitingPlaceConfirm || draft.step === "place_confirm") {
+    const suggestions = draft.placeSuggestions || [];
+    if (/^(لا|لأ|لاء|كم[ّ']?ل|كما\s*كتبت|نفس\s*اللي\s*كتبت)/iu.test(text.trim()) || isSkipUnknownAreaText(text)) {
+      draft.waitingPlaceConfirm = false;
+      draft.placeSuggestions = undefined;
+      draft.pickupPrecise = true;
+      drafts.set(chatId, draft);
+      if (shouldAskUnknownArea(draft.pickup)) {
         await askUnknownArea(chatId, draft);
       } else {
         await advanceOrderFlow(chatId, draft);
       }
       return true;
     }
+    if (/^(اي|أي|نعم|اه|آه|قصد[تو]|يب|ايوه|أيوه)$/iu.test(text.trim()) && suggestions[0]) {
+      applySuggestedPlace(draft, suggestions[0]);
+      syncDraftStep(draft);
+      drafts.set(chatId, draft);
+      await say(chatId, `📍 تمام، ${esc(suggestions[0].label)}`);
+      await advanceOrderFlow(chatId, draft);
+      return true;
+    }
+    if (/^\d{1,2}$/u.test(text.trim())) {
+      const idx = Number(text.trim()) - 1;
+      if (idx >= 0 && idx < suggestions.length) {
+        applySuggestedPlace(draft, suggestions[idx]);
+        syncDraftStep(draft);
+        drafts.set(chatId, draft);
+        await say(chatId, `📍 تمام، ${esc(suggestions[idx].label)}`);
+        await advanceOrderFlow(chatId, draft);
+        return true;
+      }
+    }
+    // إعادة كتابة مكان جديد
+    const again = extractLocalFields(text).pickup || extractFreePlaceLabel(text);
+    if (again && !isJunkPlace(again)) {
+      draft.pickup = again.slice(0, 300);
+      draft.waitingPlaceConfirm = false;
+      draft.placeSuggestions = undefined;
+      drafts.set(chatId, draft);
+      await continueAfterPickupText(chatId, draft);
+      return true;
+    }
+    await askPlaceConfirm(chatId, draft, suggestions.length ? suggestions : suggestSimilarPlaces(draft.pickup, 3));
+    return true;
   }
 
   // تأكيد نصي صريح أثناء خطوة التأكيد بدون انتظار النموذج
@@ -1344,14 +1510,14 @@ async function handleAiText(chatId, message, text) {
     return true;
   }
 
-  // معلم جديد مو بالمعجم → اسأل الحارة مرة واحدة قبل الرقم
+  // معلم جديد: معروف / تصحيح إملائي / سؤال حارة
   if (
     draft.pickup &&
     draft.pickup !== prevPickup &&
     !draft.waitingUnknownArea &&
-    shouldAskUnknownArea(draft.pickup)
+    !draft.waitingPlaceConfirm
   ) {
-    await askUnknownArea(chatId, draft);
+    await continueAfterPickupText(chatId, draft);
     return true;
   }
 
@@ -1693,6 +1859,42 @@ async function handleCallbackQuery(query) {
     return;
   }
 
+  if (data === "place_no") {
+    if (!draft?.pickup) return;
+    draft.waitingPlaceConfirm = false;
+    draft.placeSuggestions = undefined;
+    draft.pickupPrecise = true;
+    drafts.set(chatId, draft);
+    if (shouldAskUnknownArea(draft.pickup)) {
+      await askUnknownArea(chatId, draft);
+    } else {
+      await advanceOrderFlow(chatId, draft);
+    }
+    return;
+  }
+
+  if (/^place_yes_\d+$/u.test(data)) {
+    if (!draft?.pickup) return;
+    const idx = Number(data.replace("place_yes_", ""));
+    const suggestion = draft.placeSuggestions?.[idx];
+    if (!suggestion) {
+      draft.waitingPlaceConfirm = false;
+      drafts.set(chatId, draft);
+      await continueAfterPickupText(chatId, draft);
+      return;
+    }
+    applySuggestedPlace(draft, suggestion);
+    syncDraftStep(draft);
+    drafts.set(chatId, draft);
+    await say(chatId, `📍 تمام، ${esc(suggestion.label)}`);
+    if (needsPickupDetail(draft)) {
+      await askPickupDetail(chatId, draft);
+      return;
+    }
+    await advanceOrderFlow(chatId, draft);
+    return;
+  }
+
   if (data === "saved_phone" && memory?.phone) {
     if (!draft) {
       draft = {
@@ -1966,18 +2168,41 @@ async function handle(message) {
     const freePickup = extractLocalFields(text).pickup || extractFreePlaceLabel(text) || text.slice(0, 300);
     draft.pickup = freePickup.slice(0, 300);
     draft.waitingUnknownArea = false;
-    attachNeighborhoodArea(draft);
-    if (isBroadAreaPlace(draft.pickup) && !draft.pickupPrecise && !/[—\-]/.test(draft.pickup)) {
-      await askPickupDetail(chatId, draft);
-      return;
-    }
-    draft.pickupPrecise = true;
+    draft.waitingPlaceConfirm = false;
+    draft.placeSuggestions = undefined;
     drafts.set(chatId, draft);
-    if (shouldAskUnknownArea(draft.pickup)) {
-      await askUnknownArea(chatId, draft);
+    await continueAfterPickupText(chatId, draft);
+    return;
+  }
+
+  if (draft.step === "place_confirm" || draft.waitingPlaceConfirm) {
+    const suggestions = draft.placeSuggestions || [];
+    if (/^(لا|لأ|لاء|كم[ّ']?ل)/iu.test(text.trim())) {
+      draft.waitingPlaceConfirm = false;
+      draft.placeSuggestions = undefined;
+      drafts.set(chatId, draft);
+      if (shouldAskUnknownArea(draft.pickup)) await askUnknownArea(chatId, draft);
+      else await advanceOrderFlow(chatId, draft);
       return;
     }
-    await advanceOrderFlow(chatId, draft);
+    if (/^(اي|أي|نعم|اه|آه|يب)$/iu.test(text.trim()) && suggestions[0]) {
+      applySuggestedPlace(draft, suggestions[0]);
+      drafts.set(chatId, draft);
+      await say(chatId, `📍 تمام، ${esc(suggestions[0].label)}`);
+      await advanceOrderFlow(chatId, draft);
+      return;
+    }
+    if (/^\d{1,2}$/u.test(text.trim())) {
+      const idx = Number(text.trim()) - 1;
+      if (suggestions[idx]) {
+        applySuggestedPlace(draft, suggestions[idx]);
+        drafts.set(chatId, draft);
+        await say(chatId, `📍 تمام، ${esc(suggestions[idx].label)}`);
+        await advanceOrderFlow(chatId, draft);
+        return;
+      }
+    }
+    await askPlaceConfirm(chatId, draft, suggestions.length ? suggestions : suggestSimilarPlaces(draft.pickup, 3));
     return;
   }
 

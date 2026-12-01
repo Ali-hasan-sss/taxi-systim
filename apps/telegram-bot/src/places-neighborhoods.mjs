@@ -97,17 +97,56 @@ export function neighborhoodsAsPlaceList() {
   return out;
 }
 
+function levenshtein(a, b) {
+  const s = String(a ?? "");
+  const t = String(b ?? "");
+  const n = s.length;
+  const m = t.length;
+  if (!n) return m;
+  if (!m) return n;
+  /** @type {number[]} */
+  let prev = Array.from({ length: m + 1 }, (_, i) => i);
+  for (let i = 1; i <= n; i++) {
+    const cur = [i];
+    for (let j = 1; j <= m; j++) {
+      const cost = s[i - 1] === t[j - 1] ? 0 : 1;
+      cur[j] = Math.min(cur[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost);
+    }
+    prev = cur;
+  }
+  return prev[m];
+}
+
+/** تشابه 0..1 بعد التطبيع */
+export function placeSimilarity(a, b) {
+  const x = normKey(a);
+  const y = normKey(b);
+  if (!x || !y) return 0;
+  if (x === y) return 1;
+  if (x.includes(y) || y.includes(x)) {
+    const ratio = Math.min(x.length, y.length) / Math.max(x.length, y.length);
+    return 0.82 + 0.17 * ratio;
+  }
+  const d = levenshtein(x, y);
+  const maxLen = Math.max(x.length, y.length);
+  return Math.max(0, 1 - d / maxLen);
+}
+
+function placeHead(text) {
+  return String(text ?? "")
+    .trim()
+    .replace(/\s*\([^)]*\)\s*$/u, "")
+    .split(/\s*[—\-–]/u)[0]
+    .trim();
+}
+
 /**
  * ابحث عن معلم بالاسم وأرجع الحارة التابعة له
  * @param {string | null | undefined} text
  * @returns {{ landmark: Landmark, neighborhood: Neighborhood } | null}
  */
 export function findLandmarkWithArea(text) {
-  const raw = String(text ?? "")
-    .trim()
-    .replace(/\s*\([^)]*\)\s*$/u, "")
-    .split(/\s*[—\-–]/u)[0]
-    .trim();
+  const raw = placeHead(text);
   const nText = normKey(raw);
   if (!nText || nText.length < 2) return null;
   let best = null;
@@ -116,7 +155,7 @@ export function findLandmarkWithArea(text) {
     for (const lm of n.landmarks || []) {
       const keys = [lm.name, ...(lm.aliases || [])].map(normKey).filter((k) => k.length >= 2);
       for (const key of keys) {
-        if (nText === key || (key.length >= 4 && nText.includes(key))) {
+        if (nText === key || (key.length >= 4 && nText.includes(key)) || (nText.length >= 4 && key.includes(nText))) {
           if (key.length > bestLen) {
             best = { landmark: lm, neighborhood: n };
             bestLen = key.length;
@@ -126,6 +165,77 @@ export function findLandmarkWithArea(text) {
     }
   }
   return best;
+}
+
+/**
+ * اقتراحات عند اشتباه خطأ إملائي
+ * @param {string | null | undefined} text
+ * @param {number} [limit]
+ * @returns {Array<{ label: string, landmark: string, neighborhood: string | null, score: number }>}
+ */
+export function suggestSimilarPlaces(text, limit = 3) {
+  const raw = placeHead(text);
+  const nText = normKey(raw);
+  if (!nText || nText.length < 3) return [];
+
+  /** @type {Array<{ label: string, landmark: string, neighborhood: string | null, score: number }>} */
+  const scored = [];
+  const seen = new Set();
+
+  for (const n of getNeighborhoods()) {
+    // أحياء
+    for (const key of [n.name, ...(n.aliases || [])]) {
+      const score = placeSimilarity(nText, key);
+      if (score < 0.72) continue;
+      const label = n.name;
+      if (seen.has(normKey(label))) continue;
+      seen.add(normKey(label));
+      scored.push({ label, landmark: n.name, neighborhood: n.name, score });
+    }
+    for (const lm of n.landmarks || []) {
+      for (const key of [lm.name, ...(lm.aliases || [])]) {
+        const score = placeSimilarity(nText, key);
+        if (score < 0.72) continue;
+        const label = n.name ? `${lm.name} — ${n.name}` : lm.name;
+        if (seen.has(normKey(lm.name))) continue;
+        seen.add(normKey(lm.name));
+        scored.push({
+          label,
+          landmark: lm.name,
+          neighborhood: n.name || null,
+          score
+        });
+        break;
+      }
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score || a.label.localeCompare(b.label, "ar"));
+  return scored.slice(0, Math.max(1, limit));
+}
+
+/**
+ * ثبّت نص الانطلاق لمعلم/حي معروف إن أمكن
+ * @param {string | null | undefined} text
+ * @returns {{ pickup: string, precise: boolean, known: boolean } | null}
+ */
+export function resolveKnownPickup(text) {
+  const hit = findLandmarkWithArea(text);
+  if (hit?.landmark?.name) {
+    const area = hit.neighborhood?.name;
+    const pickup = area ? `${hit.landmark.name} — ${area}` : hit.landmark.name;
+    return { pickup, precise: true, known: true };
+  }
+  const areaOnly = findNeighborhood(text);
+  if (areaOnly?.name && normKey(placeHead(text)).length <= normKey(areaOnly.name).length + 2) {
+    // نص قصير ≈ اسم حي فقط
+    const head = normKey(placeHead(text));
+    const keys = [areaOnly.name, ...(areaOnly.aliases || [])].map(normKey);
+    if (keys.some((k) => k === head || head.includes(k) || placeSimilarity(head, k) >= 0.9)) {
+      return { pickup: areaOnly.name, precise: false, known: true };
+    }
+  }
+  return null;
 }
 
 /**
