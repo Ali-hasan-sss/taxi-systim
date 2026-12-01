@@ -188,6 +188,7 @@ model Customer {
   lastContactedAt DateTime?
   orders      Order[]
   promoRedemptions PromotionRedemption[]
+  telegramConversations TelegramConversation[]
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 
@@ -377,6 +378,32 @@ model TelegramSubscriber {
   chatId               String   @id
   awaitingResumeNotice Boolean  @default(false)
   updatedAt            DateTime @updatedAt
+}
+
+/**
+ * سياق محادثة بوت تيليغرام (مسودة + ذاكرة + آخر الرسائل)
+ * يُربط بالزبون عبر الرقم عند توفره.
+ */
+model TelegramConversation {
+  chatId        String    @id
+  customerId    String?
+  /** رقم موحّد عند توفره لربط سريع */
+  customerPhone String?
+  customerName  String?
+  username      String?
+  /** مسودة الطلب الحالية */
+  draft         Json?
+  /** ذاكرة الزبون (آخر طلب، رقم محفوظ…) */
+  memory        Json?
+  /** آخر رسائل المحادثة للسياق [{role, content, at}] */
+  messages      Json?
+  updatedAt     DateTime  @updatedAt
+  createdAt     DateTime  @default(now())
+  customer      Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+
+  @@index([customerId])
+  @@index([customerPhone])
+  @@index([updatedAt])
 }
 
 model SystemSettings {

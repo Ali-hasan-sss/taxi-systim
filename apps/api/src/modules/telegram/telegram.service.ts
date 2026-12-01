@@ -93,6 +93,8 @@ export async function createTelegramOrder(input: {
   dropoffAddress?: string;
   notes?: string;
   telegramChatId?: string;
+  vehicleRequirement?: "ANY" | "PUBLIC" | "PRIVATE" | "VIP";
+  vehicleCondition?: "NEW" | "OLD" | "ANY";
 }) {
   if (!(await isTelegramBotEnabled())) {
     throw new AppError("البوت في حالة صيانة", 503);
@@ -127,6 +129,21 @@ export async function createTelegramOrder(input: {
   const ownerId = await ensureTelegramCoordinatorUserId();
   const chatId = input.telegramChatId?.trim();
 
+  const requirementMap = {
+    ANY: OrderVehicleRequirement.ANY,
+    PUBLIC: OrderVehicleRequirement.PUBLIC,
+    PRIVATE: OrderVehicleRequirement.PRIVATE,
+    VIP: OrderVehicleRequirement.VIP
+  } as const;
+  const conditionMap = {
+    NEW: VehicleCondition.NEW,
+    OLD: VehicleCondition.OLD,
+    ANY: VehicleCondition.ANY
+  } as const;
+  const vehicleRequirement =
+    requirementMap[input.vehicleRequirement ?? "ANY"] ?? OrderVehicleRequirement.ANY;
+  const vehicleCondition = conditionMap[input.vehicleCondition ?? "ANY"] ?? VehicleCondition.ANY;
+
   const created = await ordersService.createOrder(
     ownerId,
     {
@@ -138,8 +155,8 @@ export async function createTelegramOrder(input: {
       notes,
       pickupLat: hasPoint ? input.pickupLat : undefined,
       pickupLng: hasPoint ? input.pickupLng : undefined,
-      vehicleRequirement: OrderVehicleRequirement.ANY,
-      vehicleCondition: VehicleCondition.NEW,
+      vehicleRequirement,
+      vehicleCondition,
       broadcastTarget: OrderBroadcastTarget.ALL
     },
     { source: OrderSource.TELEGRAM, skipPromotions: true }
@@ -149,6 +166,152 @@ export async function createTelegramOrder(input: {
     where: { id: created.id },
     data: { telegramChatId: chatId }
   });
+}
+
+type ConversationMessage = { role: string; content: string; at?: string };
+
+function asObject(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  return value as Record<string, unknown>;
+}
+
+function asMessages(value: unknown): ConversationMessage[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item) => item && typeof item === "object")
+    .map((item) => {
+      const row = item as Record<string, unknown>;
+      return {
+        role: typeof row.role === "string" ? row.role : "user",
+        content: typeof row.content === "string" ? row.content.slice(0, 2000) : "",
+        at: typeof row.at === "string" ? row.at : undefined
+      };
+    })
+    .filter((item) => item.content.length > 0)
+    .slice(-40);
+}
+
+export async function getTelegramConversation(chatIdRaw: string) {
+  const chatId = chatIdRaw.trim();
+  if (!chatId) throw new AppError("معرّف المحادثة غير صالح", 400);
+  const row = await prisma.telegramConversation.findUnique({ where: { chatId } });
+  if (!row) {
+    return {
+      chatId,
+      customerId: null,
+      customerPhone: null,
+      customerName: null,
+      username: null,
+      draft: null,
+      memory: null,
+      messages: [] as ConversationMessage[]
+    };
+  }
+  return {
+    chatId: row.chatId,
+    customerId: row.customerId,
+    customerPhone: row.customerPhone,
+    customerName: row.customerName,
+    username: row.username,
+    draft: asObject(row.draft),
+    memory: asObject(row.memory),
+    messages: asMessages(row.messages)
+  };
+}
+
+export async function upsertTelegramConversation(input: {
+  chatId: string;
+  customerName?: string | null;
+  username?: string | null;
+  customerPhone?: string | null;
+  draft?: Record<string, unknown> | null;
+  memory?: Record<string, unknown> | null;
+  messages?: ConversationMessage[] | null;
+  appendMessage?: ConversationMessage | null;
+  clearDraft?: boolean;
+}) {
+  const chatId = input.chatId.trim();
+  if (!chatId) throw new AppError("معرّف المحادثة غير صالح", 400);
+
+  const existing = await prisma.telegramConversation.findUnique({ where: { chatId } });
+  let customerPhone =
+    typeof input.customerPhone === "string" && input.customerPhone.trim()
+      ? normalizePhoneDigits(input.customerPhone)
+      : existing?.customerPhone ?? null;
+  if (customerPhone && !isValidPhoneDigits(customerPhone)) {
+    customerPhone = existing?.customerPhone ?? null;
+  }
+
+  let customerId = existing?.customerId ?? null;
+  if (customerPhone) {
+    const customer = await prisma.customer.upsert({
+      where: { phone: customerPhone },
+      create: {
+        phone: customerPhone,
+        name: input.customerName?.trim() || existing?.customerName || null
+      },
+      update: {
+        name: input.customerName?.trim() || undefined
+      },
+      select: { id: true }
+    });
+    customerId = customer.id;
+  }
+
+  let messages = asMessages(input.messages ?? existing?.messages);
+  if (input.appendMessage?.content) {
+    messages = [
+      ...messages,
+      {
+        role: input.appendMessage.role || "user",
+        content: String(input.appendMessage.content).slice(0, 2000),
+        at: input.appendMessage.at || new Date().toISOString()
+      }
+    ].slice(-40);
+  }
+
+  const draft = input.clearDraft
+    ? null
+    : input.draft === undefined
+      ? asObject(existing?.draft)
+      : input.draft;
+
+  const memory =
+    input.memory === undefined ? asObject(existing?.memory) : input.memory === null ? null : input.memory;
+
+  const row = await prisma.telegramConversation.upsert({
+    where: { chatId },
+    create: {
+      chatId,
+      customerId,
+      customerPhone,
+      customerName: input.customerName?.trim() || null,
+      username: input.username?.trim() || null,
+      draft: draft ?? undefined,
+      memory: memory ?? undefined,
+      messages
+    },
+    update: {
+      customerId,
+      customerPhone,
+      customerName: input.customerName?.trim() || existing?.customerName || null,
+      username: input.username?.trim() || existing?.username || null,
+      draft: draft === null ? null : draft ?? undefined,
+      memory: memory === null ? null : memory ?? undefined,
+      messages
+    }
+  });
+
+  return {
+    chatId: row.chatId,
+    customerId: row.customerId,
+    customerPhone: row.customerPhone,
+    customerName: row.customerName,
+    username: row.username,
+    draft: asObject(row.draft),
+    memory: asObject(row.memory),
+    messages: asMessages(row.messages)
+  };
 }
 
 /** إلغاء آخر طلب تيليغرام نشط لنفس المحادثة */

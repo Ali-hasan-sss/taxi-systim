@@ -1,7 +1,10 @@
 /**
  * دليل أماكن محافظة طرطوس للبوت — أحياء، معالم، فنادق، مطاعم، فعاليات.
  * يُستخدم لتطبيع الأسماء وتغذية النموذج، مع إمكانية التعلم لاحقًا.
+ * الحارات التفصيلية: data/neighborhoods.json عبر places-neighborhoods.mjs
  */
+
+import { neighborhoodsAsPlaceList } from "./places-neighborhoods.mjs";
 
 /** @typedef {{ name: string, aliases?: string[], kind: string, area?: string }} TartousPlace */
 
@@ -30,7 +33,7 @@ export const TARTOUS_PLACES = [
 
   // —— جوامع ومساجد معروفة ——
   { name: "جامع المنى", aliases: ["جامع منى", "المنى"], kind: "جامع" },
-  { name: "جامع التقوى", aliases: ["جامع تقوى", "التقوى"], kind: "جامع" },
+  { name: "جامع التقوى", aliases: ["جامع تقوى", "التقوى", "جامت التقوى", "جامت تقوى"], kind: "جامع" },
   { name: "جامع خديجة", aliases: ["جامع السيدة خديجة"], kind: "جامع" },
   { name: "جامع المنصور", aliases: ["المنصور"], kind: "جامع", area: "البرانية" },
 
@@ -63,7 +66,17 @@ export const TARTOUS_PLACES = [
   { name: "ماريسا", aliases: ["marisa"], kind: "مطعم" },
   { name: "نارة", aliases: ["nara"], kind: "مطعم", area: "جونادا" },
   { name: "أفريكانو", aliases: ["افريكانو", "africano"], kind: "مطعم" },
-  { name: "فروج أبو علي", aliases: ["ابو علي", "أبو علي"], kind: "مطعم", area: "الغمقة" },
+  { name: "فروج أبو علي", aliases: ["فروج ابو علي", "فروج أبو علي", "ابو علي الفروج"], kind: "مطعم", area: "الغمقة" },
+  { name: "سوبرماركت دلول", aliases: ["دلول", "سوبر دلول", "دلول سوبرماركت"], kind: "محل" },
+  { name: "سينما الكندي", aliases: ["الكندي", "سينما كندى", "سينما الكندى"], kind: "معلم" },
+  { name: "بيت بو ناجي", aliases: ["بو ناجي", "بيت بوناجي", "بوناجي"], kind: "معلم" },
+  { name: "بيت هالتي", aliases: ["هالتي", "بيت هالتي"], kind: "معلم" },
+  {
+    name: "مدرسة المتفوقين",
+    aliases: ["المتفوقين", "مدرسة المتفوفين", "المتفوفين", "متفوقين"],
+    kind: "معلم"
+  },
+  { name: "الشيخ سعد", aliases: ["شيخ سعد", "الشيخ سعد"], kind: "حي" },
   { name: "مستر برغر", aliases: ["مستر برجر", "mr burger"], kind: "مطعم", area: "هنانو" },
   { name: "معجنات فراس", aliases: ["فراس", "معجنات فراس البرانية"], kind: "مطعم", area: "البرانية" },
   { name: "اسبريسو حمادة", aliases: ["حمادة", "اسبريسو"], kind: "مقهى", area: "البرانية" },
@@ -75,6 +88,13 @@ export const TARTOUS_PLACES = [
   // —— تسوق وأسواق ——
   { name: "سوق طرطوس الشعبي", aliases: ["السوق الشعبي", "سوق الغمقة", "السوق"], kind: "سوق", area: "الغمقة" },
   { name: "المير", aliases: ["سوبرماركت المير", "المير سوبرماركت"], kind: "محل" },
+  { name: "الهنكار", aliases: ["هنكار", "الهنجر", "هنجر", "الهنكر"], kind: "معلم", area: "الغمقة" },
+  {
+    name: "فلافل أبو غانم",
+    aliases: ["فلافل ابو غانم", "ابو غانم", "أبو غانم", "فلافل غانم"],
+    kind: "مطعم",
+    area: "الغمقة الشرقية"
+  },
   { name: "المشبكة", aliases: ["عالمشبكة", "شبكة"], kind: "محل" },
 
   // —— معالم أثرية / فعاليات ——
@@ -117,14 +137,47 @@ function normKey(value) {
     .toLowerCase();
 }
 
-/** @type {Map<string, TartousPlace>} */
-const aliasIndex = new Map();
-for (const place of TARTOUS_PLACES) {
-  const keys = [place.name, ...(place.aliases ?? [])];
-  for (const key of keys) {
-    const n = normKey(key);
-    if (n.length >= 2 && !aliasIndex.has(n)) aliasIndex.set(n, place);
+function allCatalogPlaces() {
+  /** @type {TartousPlace[]} */
+  const fromFile = neighborhoodsAsPlaceList().map((p) => ({
+    name: p.name,
+    aliases: p.aliases,
+    kind: p.kind,
+    area: p.area
+  }));
+  // ملف الحارات أولًا (أحدث/أدق)، ثم الدليل الثابت بدون تكرار الاسم
+  const seen = new Set(fromFile.map((p) => normKey(p.name)));
+  const merged = [...fromFile];
+  for (const p of TARTOUS_PLACES) {
+    const k = normKey(p.name);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    merged.push(p);
   }
+  return merged;
+}
+
+/** @type {Map<string, TartousPlace>} */
+let aliasIndex = new Map();
+let aliasBuiltFor = 0;
+
+function rebuildAliasIndex() {
+  aliasIndex = new Map();
+  for (const place of allCatalogPlaces()) {
+    const keys = [place.name, ...(place.aliases ?? [])];
+    for (const key of keys) {
+      const n = normKey(key);
+      if (n.length >= 2 && !aliasIndex.has(n)) aliasIndex.set(n, place);
+    }
+  }
+  aliasBuiltFor = Date.now();
+}
+
+rebuildAliasIndex();
+
+function ensureAliasIndex() {
+  // إعادة بناء خفيفة عند تغيّر ملف الحارات (getNeighborhoods يحدّث الكاش)
+  if (Date.now() - aliasBuiltFor > 3000) rebuildAliasIndex();
 }
 
 /**
@@ -134,6 +187,7 @@ for (const place of TARTOUS_PLACES) {
  * @param {{ learned?: Array<{ name: string, aliases?: string[] }>, partial?: boolean }} [opts]
  */
 export function normalizeKnownPlace(raw, opts = {}) {
+  ensureAliasIndex();
   const text = String(raw ?? "").trim();
   if (!text || text === DEFAULT_DROPOFF) return text || null;
   const nText = normKey(text);
@@ -152,7 +206,7 @@ export function normalizeKnownPlace(raw, opts = {}) {
   const allowPartial = opts.partial !== false && nText.length <= 28;
   if (!allowPartial) return text;
 
-  const candidates = [...TARTOUS_PLACES, ...(opts.learned ?? [])].sort(
+  const candidates = [...allCatalogPlaces(), ...(opts.learned ?? [])].sort(
     (a, b) => (b.name?.length ?? 0) - (a.name?.length ?? 0)
   );
   for (const place of candidates) {
@@ -183,12 +237,13 @@ function formatPlace(place) {
  * @returns {string[]}
  */
 export function findPlacesInText(text, opts = {}) {
+  ensureAliasIndex();
   const raw = String(text ?? "").trim();
   if (!raw) return [];
   const nText = normKey(raw);
   const found = [];
   const foundKeys = [];
-  const pool = [...TARTOUS_PLACES, ...(opts.learned ?? [])].sort(
+  const pool = [...allCatalogPlaces(), ...(opts.learned ?? [])].sort(
     (a, b) => (b.name?.length ?? 0) - (a.name?.length ?? 0)
   );
   for (const place of pool) {
@@ -222,9 +277,10 @@ export function isBroadAreaPlace(name) {
   if (/(جنب|قرب|عند|شارع|بناء|طابق|دوار|مجمع|مقابل|فوق|تحت|بعد|قبل)|[,،\-—]/u.test(raw)) {
     return false;
   }
+  ensureAliasIndex();
   const n = normKey(raw.replace(/\s*\([^)]*\)\s*$/u, ""));
   if (/^(طرطوس|محافظة\s*طرطوس)$/u.test(n)) return true;
-  for (const place of TARTOUS_PLACES) {
+  for (const place of allCatalogPlaces()) {
     if (!BROAD_KINDS.has(place.kind)) continue;
     const keys = [place.name, ...(place.aliases ?? [])].map(normKey);
     if (keys.includes(n)) return true;
@@ -241,8 +297,11 @@ export function isBroadAreaPlace(name) {
  * @param {Array<{ name: string, kind?: string, hits?: number }>} [learned]
  */
 export function buildPlacesPromptDigest(learned = []) {
+  ensureAliasIndex();
+  const catalog = allCatalogPlaces();
   const byKind = (kind) =>
-    TARTOUS_PLACES.filter((p) => p.kind === kind)
+    catalog
+      .filter((p) => p.kind === kind)
       .map((p) => p.name)
       .slice(0, 40)
       .join("، ");
@@ -266,20 +325,22 @@ export function buildPlacesPromptDigest(learned = []) {
 
   return [
     "نطاق الخدمة: محافظة طرطوس (مدينة طرطوس وريفها وبانياس وصافيتا والمصايف).",
-    `أحياء: ${byKind("حي")}.`,
-    `معالم/شواطئ: ${[...TARTOUS_PLACES.filter((p) => ["معلم", "شاطئ", "منطقة", "شارع"].includes(p.kind))]
+    `أحياء (من neighborhoods.json + الدليل): ${byKind("حي")}.`,
+    `معالم/شواطئ: ${[...catalog.filter((p) => ["معلم", "شاطئ", "منطقة", "شارع"].includes(p.kind))]
+      .map((p) => p.name)
+      .slice(0, 80)
+      .join("، ")}.`,
+    `فنادق/منتجعات: ${[...catalog.filter((p) => ["فندق", "منتجع"].includes(p.kind))]
       .map((p) => p.name)
       .join("، ")}.`,
-    `فنادق/منتجعات: ${[...TARTOUS_PLACES.filter((p) => ["فندق", "منتجع"].includes(p.kind))]
+    `مطاعم/مقاهي: ${[...catalog.filter((p) => ["مطعم", "مقهى"].includes(p.kind))]
+      .map((p) => p.name)
+      .slice(0, 60)
+      .join("، ")}.`,
+    `مدن/مصايف: ${[...catalog.filter((p) => ["مدينة", "مصيف", "بلدة"].includes(p.kind))]
       .map((p) => p.name)
       .join("، ")}.`,
-    `مطاعم/مقاهي: ${[...TARTOUS_PLACES.filter((p) => ["مطعم", "مقهى"].includes(p.kind))]
-      .map((p) => p.name)
-      .join("، ")}.`,
-    `مدن/مصايف: ${[...TARTOUS_PLACES.filter((p) => ["مدينة", "مصيف", "بلدة"].includes(p.kind))]
-      .map((p) => p.name)
-      .join("، ")}.`,
-    "إذا قال الزبون اسم مختصر معروف (مسايا، شاهين، الغنقة=الغمقة، المينا) طبّعه للاسم الكامل.",
+    "إذا قال الزبون اسم مختصر معروف طبّعه للاسم الكامل. عند حي عام اقترح معالم من neighborhoods.json.",
     mapLine,
     learnedLine
   ]

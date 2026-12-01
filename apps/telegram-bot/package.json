@@ -8,6 +8,11 @@
     "start": "node src/index.mjs",
     "places:sync": "node scripts/sync-tartous-places.mjs auto",
     "places:sync:google": "node scripts/sync-tartous-places.mjs google",
-    "places:sync:osm": "node scripts/sync-tartous-places.mjs osm"
+    "places:sync:osm": "node scripts/sync-tartous-places.mjs osm",
+    "places:learn": "node scripts/learn-pickups-from-orders.mjs",
+    "places:learn:apply": "node scripts/learn-pickups-from-orders.mjs --apply"
+  },
+  "dependencies": {
+    "pg": "^8.20.0"
   }
 }

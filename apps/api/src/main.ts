@@ -1,4 +1,7 @@
-import "dotenv/config";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import dotenv from "dotenv";
 import { createServer } from "node:http";
 import express from "express";
 import cors from "cors";
@@ -15,6 +18,47 @@ import { mobileAppVersionGuard } from "./shared/mobile-app-version-guard";
 import { startChatImageCleanupJob } from "./modules/chat/chat-cleanup";
 import { chatService } from "./modules/chat/chat.service";
 import { authService } from "./modules/auth/auth.service";
+
+const apiDir = path.dirname(fileURLToPath(import.meta.url));
+
+function stripWrappingQuotes(value: string) {
+  const trimmed = value.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+/** يملأ المفاتيح الناقصة/الفارغة/المحاطة باقتباس من ملف .env */
+function loadEnvFillEmpty(file: string) {
+  if (!fs.existsSync(file)) return;
+  const parsed = dotenv.parse(fs.readFileSync(file));
+  for (const [key, value] of Object.entries(parsed)) {
+    const current = process.env[key];
+    const normalized = current === undefined ? "" : stripWrappingQuotes(String(current));
+    if (!normalized) {
+      process.env[key] = value;
+    } else if (current !== undefined && normalized !== String(current).trim()) {
+      // البيئة جاية مع علامات اقتباس حول القيمة
+      process.env[key] = normalized;
+    }
+  }
+}
+
+function normalizeCriticalEnvQuotes() {
+  for (const key of ["TELEGRAM_BOT_SECRET", "TELEGRAM_BOT_TOKEN", "DATABASE_URL", "JWT_SECRET"]) {
+    const current = process.env[key];
+    if (current !== undefined) process.env[key] = stripWrappingQuotes(String(current));
+  }
+}
+
+// نفس مصدر البوت: جذر المونوريبو ثم apps/api/.env
+loadEnvFillEmpty(path.resolve(apiDir, "../../../.env"));
+loadEnvFillEmpty(path.resolve(apiDir, "../.env"));
+normalizeCriticalEnvQuotes();
 
 const app = express();
 /** يمنع ETag وبالتالي 304 بدون جسم — عملاء الجوال (OkHttp) يكسرون JSON على 304 */

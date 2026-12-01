@@ -4,15 +4,29 @@ import { fileURLToPath } from "node:url";
 import {
   buildCourtesyReply,
   buildLocalReply,
+  buildSmallTalkReply,
   buildWelcomeReply,
+  extractFreePlaceLabel,
   extractLocalFields,
   extractPhoneDigits,
+  HURRY_ORDER_TIP,
   interpretTaxiMessage,
   isAbortDraftRequest,
+  isAreaDetailText,
+  isBareCarRequest,
+  isConfusedComplaintText,
+  isJunkPlace,
   isBroadAreaPlace,
   isCancelOrderRequest,
+  isDropoffDenial,
+  isForgetConversationText,
   isGreetingText,
   isKeepOrderRequest,
+  isOrderMetaQuestion,
+  isPersonalPlace,
+  isPhoneOnlyMessage,
+  isSendCarToPlace,
+  isSmallTalkText,
   isTelegramAiEnabled,
   isTelegramNumberPhrase,
   isThanksText,
@@ -21,9 +35,36 @@ import {
   mergeFields,
   pushAiHistory,
   shouldPreferLocalReply,
-  toWesternDigits
+  toWesternDigits,
+  userMentionsDestination
 } from "./ai.mjs";
 import { learnFromConfirmedOrder, resolvePlaceLabel, resolvePlaceLabelLive } from "./place-memory.mjs";
+import {
+  findLandmarkWithArea,
+  findNeighborhood,
+  formatLandmarkSuggestions,
+  isKnownLandmark,
+  learnLandmarkInNeighborhood,
+  pickSuggestedLandmark
+} from "./places-neighborhoods.mjs";
+import { findPlacesInText } from "./places-tartous.mjs";
+import {
+  getVoiceFileId,
+  isVoiceTranscriptionEnabled,
+  synthesizeSpeech,
+  transcribeTelegramVoice
+} from "./voice.mjs";
+
+function stripWrappingQuotes(value) {
+  const trimmed = String(value ?? "").trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
 
 function loadEnvFile(file) {
   if (!fs.existsSync(file)) return;
@@ -34,14 +75,11 @@ function loadEnvFile(file) {
     const eq = trimmed.indexOf("=");
     if (eq <= 0) continue;
     const key = trimmed.slice(0, eq).trim();
-    let value = trimmed.slice(eq + 1).trim();
-    if (
-      (value.startsWith('"') && value.endsWith('"')) ||
-      (value.startsWith("'") && value.endsWith("'"))
-    ) {
-      value = value.slice(1, -1);
-    }
-    if (process.env[key] === undefined) process.env[key] = value;
+    const value = stripWrappingQuotes(trimmed.slice(eq + 1));
+    const current = process.env[key];
+    const normalized = current === undefined ? "" : stripWrappingQuotes(current);
+    if (!normalized) process.env[key] = value;
+    else if (normalized !== String(current).trim()) process.env[key] = normalized;
   }
 }
 
@@ -49,12 +87,12 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 loadEnvFile(path.resolve(here, "../../../.env"));
 loadEnvFile(path.resolve(here, "../.env"));
 
-const token = process.env.TELEGRAM_BOT_TOKEN?.trim() ?? "";
-const secret = process.env.TELEGRAM_BOT_SECRET?.trim() ?? "";
+const token = stripWrappingQuotes(process.env.TELEGRAM_BOT_TOKEN ?? "");
+const secret = stripWrappingQuotes(process.env.TELEGRAM_BOT_SECRET ?? "");
+process.env.TELEGRAM_BOT_TOKEN = token;
+process.env.TELEGRAM_BOT_SECRET = secret;
 const apiBase = (process.env.API_BASE_URL ?? "http://localhost:4000/api").replace(/\/$/, "");
 
-const CURRENT = "📍 لموقعي هاد";
-const OTHER = "📌 لموقع تاني";
 const DEFAULT_DROPOFF = "......";
 const CANCEL = "❌ إلغاء";
 const USE_MY_NUMBER = "📱 رقمي على تيليغرام";
@@ -74,10 +112,138 @@ function getCustomerMemory(chatId) {
   return customerMemory.get(String(chatId)) || null;
 }
 
+function serializeDraft(draft) {
+  if (!draft || typeof draft !== "object") return null;
+  const {
+    step,
+    mode,
+    customerName,
+    username,
+    phone,
+    pickup,
+    pickupLat,
+    pickupLng,
+    dropoff,
+    notes,
+    notesSettled,
+    noteTags,
+    pickupPrecise,
+    waitingPickupDetail,
+    waitingUnknownArea,
+    carTypeSettled,
+    vehicleRequirement,
+    vehicleCondition,
+    minFare,
+    aiHistory
+  } = draft;
+  return {
+    step,
+    mode,
+    customerName,
+    username,
+    phone,
+    pickup,
+    pickupLat,
+    pickupLng,
+    dropoff,
+    notes,
+    notesSettled,
+    noteTags: Array.isArray(noteTags) ? noteTags.slice(0, 12) : [],
+    pickupPrecise,
+    waitingPickupDetail,
+    waitingUnknownArea: Boolean(waitingUnknownArea),
+    carTypeSettled: Boolean(carTypeSettled),
+    vehicleRequirement: vehicleRequirement || null,
+    vehicleCondition: vehicleCondition || "ANY",
+    minFare,
+    aiHistory: Array.isArray(aiHistory) ? aiHistory.slice(-12) : []
+  };
+}
+
+async function loadConversationState(chatId) {
+  try {
+    const res = await officeFetch(`/telegram/conversation/${encodeURIComponent(String(chatId))}`);
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+async function persistConversationState(chatId, opts = {}) {
+  const draft = drafts.has(chatId) ? serializeDraft(drafts.get(chatId)) : null;
+  const memory = getCustomerMemory(chatId);
+  const phone = draft?.phone || memory?.phone || null;
+  const payload = {
+    customerName: draft?.customerName || memory?.customerName || null,
+    username: draft?.username || memory?.username || null,
+    customerPhone: phone,
+    draft: opts.clearDraft ? null : draft,
+    memory: memory || null,
+    clearDraft: Boolean(opts.clearDraft),
+    appendMessage: opts.clearMessages ? null : opts.appendMessage || null
+  };
+  if (opts.clearMessages) {
+    payload.messages = opts.appendMessage
+      ? [
+          {
+            role: opts.appendMessage.role || "user",
+            content: String(opts.appendMessage.content).slice(0, 2000),
+            at: opts.appendMessage.at || new Date().toISOString()
+          }
+        ]
+      : [];
+  }
+  try {
+    await officeFetch(`/telegram/conversation/${encodeURIComponent(String(chatId))}`, {
+      method: "PUT",
+      body: JSON.stringify(payload)
+    });
+  } catch (error) {
+    console.error("[telegram] persist conversation", error instanceof Error ? error.message : error);
+  }
+}
+
+const hydratedChats = new Set();
+/** آخر رسائل محفوظة لربطها بمسودة جديدة بعد إعادة التشغيل */
+const chatTranscripts = new Map();
+
+async function ensureConversationHydrated(chatId) {
+  const key = String(chatId);
+  if (hydratedChats.has(key)) return;
+  hydratedChats.add(key);
+  const saved = await loadConversationState(chatId);
+  if (!saved) return;
+  if (Array.isArray(saved.messages) && saved.messages.length) {
+    chatTranscripts.set(key, saved.messages.slice(-12));
+  }
+  if (saved.draft && typeof saved.draft === "object") {
+    drafts.set(chatId, {
+      ...saved.draft,
+      aiHistory: Array.isArray(saved.draft.aiHistory)
+        ? saved.draft.aiHistory
+        : Array.isArray(saved.messages)
+          ? saved.messages.slice(-12)
+          : []
+    });
+  }
+  if (saved.memory && typeof saved.memory === "object") {
+    customerMemory.set(key, { ...saved.memory });
+  } else if (saved.customerPhone) {
+    rememberCustomer(chatId, {
+      phone: saved.customerPhone,
+      customerName: saved.customerName,
+      username: saved.username
+    });
+  }
+}
+
 function draftIsActive(draft) {
   if (!draft) return false;
-  if (draft.step === "confirm") return true;
-  return Boolean(draft.phone || draft.pickup || draft.dropoff || draft.notesSettled);
+  if (draft.step === "confirm" || draft.step === "car_type" || draft.step === "notes") return true;
+  return Boolean(
+    draft.phone || draft.pickup || draft.dropoff || draft.notesSettled || draft.carTypeSettled
+  );
 }
 
 function displayName(user) {
@@ -85,47 +251,172 @@ function displayName(user) {
   return name || "زبون تيليغرام";
 }
 
-function keyboard(rows, { typing = false, placeholder = "اختار زر من تحت" } = {}) {
+function keyboard(rows, { placeholder = "اختار زر من تحت" } = {}) {
   return {
     keyboard: rows,
     resize_keyboard: true,
-    is_persistent: !typing,
+    is_persistent: true,
     one_time_keyboard: false,
     input_field_placeholder: placeholder.slice(0, 64)
   };
+}
+
+function inlineKeyboard(rows) {
+  return { inline_keyboard: rows };
 }
 
 function btn(text, extra = {}) {
   return { text, ...extra };
 }
 
-const menuKeyboard = keyboard([[btn(CURRENT, { request_location: true, style: "primary" })], [btn(OTHER)]]);
-const otherPlaceKeyboard = keyboard(
-  [[btn("🗺️ حدد من الخريطة", { request_location: true, style: "primary" })], [btn(CANCEL, { style: "danger" })]],
-  { typing: true, placeholder: "أو اكتب المكان هون" }
-);
-function phoneKeyboardFor(memory) {
-  const rows = [];
-  if (memory?.phone) {
-    rows.push([btn(`📱 رقمي السابق ${memory.phone}`, { style: "primary" })]);
-  }
-  rows.push([btn(USE_MY_NUMBER, { request_contact: true, style: "primary" })]);
-  rows.push([btn(CANCEL, { style: "danger" })]);
-  return keyboard(rows, { typing: true, placeholder: "أو اكتب رقم تاني" });
+function ibtn(text, data) {
+  return { text, callback_data: String(data).slice(0, 64) };
 }
 
-const phoneKeyboard = phoneKeyboardFor(null);
-const notesKeyboard = keyboard(
-  [[btn(NO_NOTES)], [btn(CANCEL, { style: "danger" })]],
-  { typing: true, placeholder: "اكتب ملاحظتك إذا في" }
-);
-const confirmKeyboard = keyboard(
-  [[btn(CONFIRM, { style: "success" })], [btn(CANCEL, { style: "danger" })]],
-  { placeholder: "اضغط أكّد الطلب" }
-);
+const hideReplyKeyboard = { remove_keyboard: true };
 
-function typingKeyboard(placeholder) {
-  return keyboard([[btn(CANCEL, { style: "danger" })]], { typing: true, placeholder });
+/** القائمة بدون أزرار موقع — الانطلاق بالنص فقط */
+const menuKeyboard = hideReplyKeyboard;
+/** عند طلب مكان الانطلاق: بدون خريطة / GPS */
+const placeAskKeyboard = hideReplyKeyboard;
+const otherPlaceKeyboard = hideReplyKeyboard;
+const contactReplyKeyboard = keyboard([[btn(USE_MY_NUMBER, { request_contact: true })]]);
+
+function phoneInlineFor(memory) {
+  const rows = [];
+  if (memory?.phone) {
+    rows.push([ibtn(`📱 رقمي السابق ${memory.phone}`, "saved_phone")]);
+  }
+  rows.push([ibtn("📱 رقمي على تيليغرام", "want_contact")]);
+  return inlineKeyboard(rows);
+}
+
+function carTypeInline() {
+  return inlineKeyboard([
+    [ibtn("🚗 خاصة", "car_private"), ibtn("🚕 عامة (صفراء)", "car_public")],
+    [ibtn("➖ غير مهم", "car_any")]
+  ]);
+}
+
+function notesInline() {
+  return inlineKeyboard([
+    [ibtn("🐾 معه حيوان أليف", "note_pet"), ibtn("✨ سيارة حديثة", "note_modern")],
+    [ibtn(NO_NOTES, "no_notes")]
+  ]);
+}
+
+function unknownAreaInline() {
+  return inlineKeyboard([[ibtn("🤷 ما بعرف / كمّل الطلب", "area_skip")]]);
+}
+
+function confirmInline() {
+  return inlineKeyboard([[ibtn(CONFIRM, "confirm")], [ibtn("❌ إلغاء", "cancel")]]);
+}
+
+/** تخطي سؤال الحارة لمعلم غير معروف */
+function isSkipUnknownAreaText(text) {
+  const t = String(text ?? "").trim();
+  if (!t) return true;
+  return /^(ما\s*بعرف|مابعرف|مش\s*عارف|مو\s*عارف|ما\s*دري|مادري|ما\s*بعرف(?:ها|و)?|كم[ّ']?ل|كملي|تخط[ىي]|بلاها|ما\s*بيهم|مابهم|انسَ?ها|ما\s*مهم|غير\s*مهم|ما\s*في\s*فكرة|مافي\s*فكرة)$/iu.test(
+    t
+  );
+}
+
+/** معلم حر مو معروف بالملف ولا حي عام ولا مكان شخصي */
+function shouldAskUnknownArea(pickup) {
+  if (!pickup || unresolvedPlace(pickup)) return false;
+  if (isPersonalPlace(pickup)) return false;
+  if (isBroadAreaPlace(pickup)) return false;
+  if (/[—\-–]/.test(String(pickup))) return false;
+  if (isKnownLandmark(pickup)) return false;
+  if (findNeighborhood(pickup)) return false;
+  return true;
+}
+
+async function finishUnknownAreaAndContinue(chatId, draft) {
+  draft.waitingUnknownArea = false;
+  draft.pickupPrecise = true;
+  syncDraftStep(draft);
+  drafts.set(chatId, draft);
+  await advanceOrderFlow(chatId, draft);
+}
+
+async function applyUnknownAreaAnswer(chatId, draft, text) {
+  if (isSkipUnknownAreaText(text) || isPhoneOnlyMessage(text)) {
+    if (isPhoneOnlyMessage(text)) {
+      const digits = toWesternDigits(text).replace(/\D/g, "");
+      if (digits.length >= 8 && digits.length <= 15) draft.phone = digits;
+    }
+    pushAiHistory(draft, text, "تمام، كمّلنا بالمكان كما هو.");
+    await finishUnknownAreaAndContinue(chatId, draft);
+    return true;
+  }
+
+  const area = findNeighborhood(text);
+  if (area?.name) {
+    const base = String(draft.pickup || "")
+      .split(/\s*[—\-–]/u)[0]
+      .trim();
+    const learned = learnLandmarkInNeighborhood(base, area.name);
+    if (learned?.neighborhood) {
+      draft.pickup = `${learned.landmark} — ${learned.neighborhood}`;
+    } else {
+      draft.pickup = `${base} — ${area.name}`;
+    }
+    draft.waitingUnknownArea = false;
+    draft.pickupPrecise = true;
+    syncDraftStep(draft);
+    drafts.set(chatId, draft);
+    pushAiHistory(draft, text, `تمام، ${draft.pickup}`);
+    await say(chatId, `📍 تمام، سجّلناها بـ <b>${esc(area.name)}</b>.`);
+    await advanceOrderFlow(chatId, draft);
+    return true;
+  }
+
+  // حارة مو موجودة بالقائمة → كمّل الطلب عادي بنفس النص
+  pushAiHistory(draft, text, "تمام، كمّلنا بالمكان.");
+  await finishUnknownAreaAndContinue(chatId, draft);
+  return true;
+}
+
+async function askUnknownArea(chatId, draft) {
+  draft.step = "unknown_area";
+  draft.waitingUnknownArea = true;
+  draft.pickupPrecise = true;
+  drafts.set(chatId, draft);
+  clearedReplyKb.delete(chatId);
+  const place = esc(draft.pickup);
+  await sayForTyping(
+    chatId,
+    `📍 تمام، الانطلاق <b>${place}</b>\nوين موجود هالمكان بطرطوس؟ بأي حارة؟\nإذا مو عارف اضغط «ما بعرف / كمّل الطلب».`,
+    unknownAreaInline()
+  );
+}
+
+function appendNoteTag(draft, tag) {
+  if (!Array.isArray(draft.noteTags)) draft.noteTags = [];
+  if (!draft.noteTags.includes(tag)) draft.noteTags.push(tag);
+  draft.notes = draft.noteTags.join("، ");
+}
+
+function carTypeLabel(draft) {
+  if (draft?.vehicleRequirement === "PRIVATE") return "خاصة";
+  if (draft?.vehicleRequirement === "PUBLIC") return "عامة (صفراء)";
+  if (draft?.vehicleRequirement === "ANY" || draft?.carTypeSettled) return "غير مهم";
+  return "غير محدد";
+}
+
+/** توافق مع الاستدعاءات القديمة */
+const phoneKeyboard = phoneInlineFor(null);
+const notesKeyboard = notesInline();
+const confirmKeyboard = confirmInline();
+
+function phoneKeyboardFor(memory) {
+  return phoneInlineFor(memory);
+}
+
+function typingKeyboard(_placeholder) {
+  return undefined;
 }
 
 function esc(value) {
@@ -143,18 +434,16 @@ function isReservedBotText(text) {
   return (
     !text ||
     text.startsWith("/") ||
-    text === CURRENT ||
-    text === OTHER ||
     text === CANCEL ||
     text === USE_MY_NUMBER ||
     text === NO_NOTES ||
     text === CONFIRM ||
-    text === "🗺️ حدد من الخريطة" ||
-    text === "طلب سيارة لموقعي الحالي" ||
-    text === "طلب سيارة لموقع آخر" ||
     text === "استخدام رقمي الحالي" ||
     text === "بدون ملاحظات" ||
-    text === "إلغاء"
+    text === "إلغاء" ||
+    text === "📍 لموقعي هاد" ||
+    text === "📌 لموقع تاني" ||
+    text === "🗺️ حدد من الخريطة"
   );
 }
 
@@ -164,17 +453,14 @@ function effectiveDropoff(draft) {
 }
 
 function keyboardForDraft(draft, chatId) {
-  if (!draft?.phone) return phoneKeyboardFor(chatId != null ? getCustomerMemory(chatId) : null);
-  if (unresolvedPlace(draft.pickup)) return otherPlaceKeyboard;
-  if (draft.step === "pickup_detail" || (isBroadAreaPlace(draft.pickup) && !draft.pickupPrecise)) {
-    return typingKeyboard("وين بالضبط؟ معلم قريب");
-  }
-  if (draft.step === "confirm") return confirmKeyboard;
-  if (draft.notes === undefined && draft.step === "notes") return notesKeyboard;
-  if (draft.pickup && draft.phone && (draft.pickupPrecise || !isBroadAreaPlace(draft.pickup))) {
-    return confirmKeyboard;
-  }
-  return notesKeyboard;
+  if (!draft.pickup || unresolvedPlace(draft.pickup)) return placeAskKeyboard;
+  if (needsPickupDetail(draft) || draft.step === "pickup_detail") return placeAskKeyboard;
+  if (draft.waitingUnknownArea || draft.step === "unknown_area") return unknownAreaInline();
+  if (!draft?.phone) return phoneInlineFor(chatId != null ? getCustomerMemory(chatId) : null);
+  if (!draft.carTypeSettled || draft.step === "car_type") return carTypeInline();
+  if (!draft.notesSettled || draft.step === "notes") return notesInline();
+  if (draft.step === "confirm" || draftReadyForConfirm(draft)) return confirmInline();
+  return notesInline();
 }
 
 function isSavedPhoneButton(text, memory) {
@@ -208,14 +494,29 @@ function applyAiFields(draft, fields, westernDigitsFn, memory = null) {
     draft.dropoff = resolvePlaceLabel(fields.dropoff.slice(0, 300));
     changed = true;
   }
-  if (fields.skipNotes) {
-    draft.notes = undefined;
-    draft.notesSettled = true;
+  if (fields.vehicleRequirement === "PRIVATE" || fields.vehicleRequirement === "PUBLIC" || fields.vehicleRequirement === "ANY") {
+    draft.vehicleRequirement = fields.vehicleRequirement;
+    draft.carTypeSettled = true;
     changed = true;
-  } else if (fields.notes) {
-    draft.notes = fields.notes.slice(0, 2000);
-    draft.notesSettled = true;
+  }
+  if (fields.vehicleCondition === "NEW") {
+    draft.vehicleCondition = "NEW";
+    if (!Array.isArray(draft.noteTags)) draft.noteTags = [];
+    if (!draft.noteTags.includes("سيارة حديثة")) draft.noteTags.push("سيارة حديثة");
+    draft.notes = draft.noteTags.join("، ");
     changed = true;
+  }
+  // الملاحظات: من رسالة وحدة أو بعد نوع السيارة
+  if (draft.carTypeSettled || fields.vehicleRequirement || fields.skipNotes || fields.notes) {
+    if (fields.skipNotes) {
+      if (!draft.notes?.trim()) draft.notes = undefined;
+      draft.notesSettled = true;
+      changed = true;
+    } else if (fields.notes) {
+      draft.notes = fields.notes.slice(0, 2000);
+      draft.notesSettled = true;
+      changed = true;
+    }
   }
   return changed;
 }
@@ -231,22 +532,39 @@ function placesOverlap(a, b) {
   return x === y || x.includes(y) || y.includes(x);
 }
 
+/** هل الانطلاق جاهز ولا لسا بدّو تفصيل؟ */
+function needsPickupDetail(draft) {
+  if (!draft?.pickup || unresolvedPlace(draft.pickup)) return false;
+  if (draft.pickupPrecise) return false;
+  if (draft.waitingPickupDetail) return true;
+  if (isBroadAreaPlace(draft.pickup)) return true;
+  return false;
+}
+
 function syncDraftStep(draft) {
-  if (!draft.phone) {
-    draft.step = "phone";
-    return;
-  }
+  // ترتيب صارم: انطلاق → تفصيل → حارة لمعلم مجهول → رقم → ملاحظات → تأكيد
   if (unresolvedPlace(draft.pickup)) {
     draft.step = "pickup";
     return;
   }
-  // حي/مدينة عامة → لازم تفاصيل أدق
-  if (isBroadAreaPlace(draft.pickup) && !draft.pickupPrecise) {
+  if (needsPickupDetail(draft)) {
     draft.step = "pickup_detail";
+    draft.waitingPickupDetail = true;
     return;
   }
-  // الوجهة اختيارية — ما منوقف عندها
-  if (!draft.notesSettled && draft.notes === undefined && draft.step !== "confirm") {
+  if (draft.waitingUnknownArea) {
+    draft.step = "unknown_area";
+    return;
+  }
+  if (!draft.phone) {
+    draft.step = "phone";
+    return;
+  }
+  if (!draft.carTypeSettled) {
+    draft.step = "car_type";
+    return;
+  }
+  if (!draft.notesSettled) {
     draft.step = "notes";
     return;
   }
@@ -257,19 +575,93 @@ function draftReadyForConfirm(draft) {
   return Boolean(
     draft.phone &&
       !unresolvedPlace(draft.pickup) &&
-      (draft.pickupPrecise || !isBroadAreaPlace(draft.pickup))
+      !needsPickupDetail(draft) &&
+      (draft.pickupPrecise || !isBroadAreaPlace(draft.pickup)) &&
+      draft.carTypeSettled &&
+      draft.notesSettled
   );
 }
 
-function askPickupDetail(chatId, draft) {
+/**
+ * معلم من neighborhoods.json مع حارته → ثبّت الانطلاق دفعة واحدة
+ * @returns {boolean} true إذا اغتني الاسم وصار دقيق
+ */
+function attachNeighborhoodArea(draft) {
+  if (!draft?.pickup || /[—\-]/.test(draft.pickup)) return false;
+  const hit = findLandmarkWithArea(draft.pickup);
+  if (!hit?.neighborhood?.name) return false;
+  const base = hit.landmark.name;
+  const area = hit.neighborhood.name;
+  if (String(draft.pickup).includes(area)) {
+    draft.pickupPrecise = true;
+    return true;
+  }
+  draft.pickup = `${base} — ${area}`;
+  draft.pickupPrecise = true;
+  draft.waitingPickupDetail = false;
+  return true;
+}
+
+async function askPickupDetail(chatId, draft) {
   draft.step = "pickup_detail";
   draft.waitingPickupDetail = true;
   drafts.set(chatId, draft);
-  return say(
-    chatId,
-    `📍 تمام، الانطلاق <b>${esc(draft.pickup)}</b>\nوين بالضبط؟ اكتب معلم قريب (جامع، دوار، محل، بناء…).`,
-    typingKeyboard("مثال: جنب جامع التقوى")
-  );
+  clearedReplyKb.delete(chatId);
+  const suggestions = formatLandmarkSuggestions(draft.pickup);
+  const body = suggestions
+    ? `📍 تمام، الانطلاق <b>${esc(draft.pickup)}</b>\nوين بالضبط؟\n\n${esc(suggestions)}`
+    : `📍 تمام، الانطلاق <b>${esc(draft.pickup)}</b>\nوين بالضبط؟ اكتب معلم قريب أو اسم الشارع/المحلة.`;
+  await say(chatId, body, placeAskKeyboard);
+}
+
+/** رسالة واحدة فقط حسب الخطوة الحالية — بدون خلط رقم + تفصيل */
+async function advanceOrderFlow(chatId, draft) {
+  syncDraftStep(draft);
+  drafts.set(chatId, draft);
+  void persistConversationState(chatId);
+
+  if (draft.step === "pickup" || unresolvedPlace(draft.pickup)) {
+    clearedReplyKb.delete(chatId);
+    await say(chatId, "📍 من وين بدك السيارة؟ اكتب اسم المكان أو الحي.", placeAskKeyboard);
+    return;
+  }
+  if (draft.step === "pickup_detail") {
+    await askPickupDetail(chatId, draft);
+    return;
+  }
+  if (draft.step === "unknown_area" || draft.waitingUnknownArea) {
+    await askUnknownArea(chatId, draft);
+    return;
+  }
+  if (draft.step === "phone") {
+    await showPhone(chatId);
+    return;
+  }
+  if (draft.step === "car_type") {
+    await sayForTyping(
+      chatId,
+      "🚗 شو بتحب السيارة؟\nاختار من الأزرار: خاصة، عامة (صفراء)، أو غير مهم.",
+      carTypeInline()
+    );
+    return;
+  }
+  if (draft.step === "notes") {
+    await sayForTyping(
+      chatId,
+      "📝 في ملاحظة؟\nاختار من الأزرار أو اكتب ملاحظتك، أو اضغط «بدون ملاحظة».",
+      notesInline()
+    );
+    return;
+  }
+  if (draft.step === "confirm") {
+    try {
+      draft.fareQuote = await fetchFareQuote();
+      draft.minFare = draft.fareQuote.minFare;
+    } catch {
+      draft.minFare = 150;
+    }
+    await showConfirm(chatId, draft);
+  }
 }
 
 function isExplicitConfirmText(text) {
@@ -303,7 +695,9 @@ async function finalizeConfirmedOrder(chatId, draft) {
       pickupLng: draft.pickupLng,
       dropoffAddress: effectiveDropoff(draft),
       notes: noteLine(draft),
-      telegramChatId: String(chatId)
+      telegramChatId: String(chatId),
+      vehicleRequirement: draft.vehicleRequirement || "ANY",
+      vehicleCondition: draft.vehicleCondition || "ANY"
     });
     drafts.delete(chatId);
     learnFromConfirmedOrder({
@@ -319,6 +713,7 @@ async function finalizeConfirmedOrder(chatId, draft) {
       lastOrderAt: Date.now(),
       awaitingFeedback: true
     });
+    await persistConversationState(chatId, { clearDraft: true });
     await say(
       chatId,
       [
@@ -343,13 +738,47 @@ async function handleAiText(chatId, message, text) {
     return false;
   }
 
+  await ensureConversationHydrated(chatId);
   const memory = getCustomerMemory(chatId);
   let draft = drafts.get(chatId);
+
+  // نسيت المحادثة / ابدأ من جديد — مسح سياق محفوظ بدون رد سلام
+  if (isForgetConversationText(text)) {
+    await resetOrderDraft(chatId);
+    await say(
+      chatId,
+      "تمام، بلّشنا محادثة جديدة 🚕\nمن وين بدك السيارة؟ اكتب اسم المكان أو الحي.",
+      placeAskKeyboard
+    );
+    return true;
+  }
+
+  // اعتراض على الردود — اعتذار بدون اعتبار النص مكان انطلاق
+  if (isConfusedComplaintText(text) || /^(شو\s*هالردود|شو\s*هالحكي|ليش\s*هيك|ردود\s*غلط|مو\s*فاهم)/iu.test(text.trim())) {
+    if (draft?.pickup && isJunkPlace(draft.pickup)) {
+      draft.pickup = undefined;
+      draft.waitingUnknownArea = false;
+      draft.pickupPrecise = false;
+      draft.step = "pickup";
+      drafts.set(chatId, draft);
+    }
+    const reply =
+      "آسف إذا الردود كانت مش مناسبة 🙏 أنا هون لطلب سيارة من تاكسي برو — اكتب مكان الانطلاق (حي أو معلم) أو رقمك إذا ناقص.";
+    if (draft) {
+      pushAiHistory(draft, text, reply);
+      drafts.set(chatId, draft);
+      void persistConversationState(chatId);
+      await say(chatId, reply, keyboardForDraft(draft, chatId));
+    } else {
+      await say(chatId, reply, placeAskKeyboard);
+    }
+    return true;
+  }
 
   // شكر / مجاملة: لا تفتح طلب جديد ولا تسأل عن الرقم
   if ((isThanksText(text) || /^(عم\s*قلك\s*)?شكر/u.test(text.trim())) && !draftIsActive(draft)) {
     if (draft && !draftIsActive(draft)) drafts.delete(chatId);
-    const reply = buildCourtesyReply(memory);
+    const reply = buildCourtesyReply(memory, text);
     await say(chatId, reply, menuKeyboard);
     if (memory?.awaitingFeedback) {
       rememberCustomer(chatId, { awaitingFeedback: false });
@@ -357,11 +786,153 @@ async function handleAiText(chatId, message, text) {
     return true;
   }
 
-  // تحية: ترحيب دافئ باسم تاكسي برو
-  if (isGreetingText(text) && !draftIsActive(draft)) {
-    if (draft && !draftIsActive(draft)) drafts.delete(chatId);
-    const reply = buildWelcomeReply(displayName(message.from));
-    await say(chatId, reply, menuKeyboard);
+  // تحية (حتى مع خطأ إملائي مثل مرجبا) — لا تُحسب مكان
+  if (isGreetingText(text) || isSmallTalkText(text)) {
+    if (draft?.pickup && isJunkPlace(draft.pickup)) {
+      draft.pickup = undefined;
+      draft.waitingUnknownArea = false;
+      draft.pickupPrecise = false;
+      drafts.delete(chatId);
+      draft = undefined;
+    }
+    if (!draftIsActive(draft)) {
+      if (draft && !draftIsActive(draft)) drafts.delete(chatId);
+      const reply = isSmallTalkText(text)
+        ? buildSmallTalkReply(null)
+        : buildWelcomeReply(displayName(message.from), text);
+      await say(chatId, reply, menuKeyboard);
+      await say(chatId, HURRY_ORDER_TIP, menuKeyboard);
+      void persistConversationState(chatId, {
+        clearDraft: true,
+        appendMessage: { role: "user", content: text, at: new Date().toISOString() }
+      });
+      return true;
+    }
+    // مسودة شغّالة: حيّي وخليك على الناقص بدون تغيير المكان
+    const reply = isSmallTalkText(text) ? buildSmallTalkReply(draft) : "أهلًا 😊 كمّللي طلب السيارة من تاكسي برو.";
+    pushAiHistory(draft, text, reply);
+    drafts.set(chatId, draft);
+    await say(chatId, reply, keyboardForDraft(draft, chatId));
+    return true;
+  }
+
+  // سوالف أثناء مسودة شغّالة — لباقة ثم رجوع للناقص فقط
+  if (isSmallTalkText(text) && draftIsActive(draft)) {
+    const reply = buildSmallTalkReply(draft);
+    pushAiHistory(draft, text, reply);
+    drafts.set(chatId, draft);
+    await say(chatId, reply, keyboardForDraft(draft, chatId));
+    return true;
+  }
+
+  // اختيار من قائمة التباس سابقة أو معالم الحارة المقترحة
+  if (draft?.pickupCandidates?.length && /^\d{1,2}$/u.test(text.trim())) {
+    const idx = Number(text.trim()) - 1;
+    if (idx >= 0 && idx < draft.pickupCandidates.length) {
+      draft.pickup = draft.pickupCandidates[idx];
+      draft.pickupAmbiguous = false;
+      draft.pickupCandidates = undefined;
+      draft.pickupPrecise = !isBroadAreaPlace(draft.pickup);
+      syncDraftStep(draft);
+      drafts.set(chatId, draft);
+      const reply = `تمام، الانطلاق: ${draft.pickup}`;
+      pushAiHistory(draft, text, reply);
+      if (draftReadyForConfirm(draft)) {
+        await say(chatId, reply);
+        await showConfirm(chatId, draft);
+      } else {
+        await say(chatId, reply, keyboardForDraft(draft, chatId));
+      }
+      return true;
+    }
+  }
+  if (
+    draft &&
+    (draft.waitingPickupDetail || draft.step === "pickup_detail" || isBroadAreaPlace(draft.pickup)) &&
+    !draft.pickupPrecise
+  ) {
+    const picked = pickSuggestedLandmark(text, draft.pickup);
+    if (picked) {
+      draft.pickup = `${picked} — ${String(draft.pickup).split(/\s*[—\-–]/u)[0].trim()}`;
+      draft.pickupPrecise = true;
+      draft.waitingPickupDetail = false;
+      syncDraftStep(draft);
+      drafts.set(chatId, draft);
+      const reply = `تمام، الانطلاق: ${draft.pickup}`;
+      pushAiHistory(draft, text, reply);
+      if (!draft.phone) {
+        await say(chatId, reply);
+        await showPhone(chatId);
+      } else if (draftReadyForConfirm(draft)) {
+        await say(chatId, reply);
+        await showConfirm(chatId, draft);
+      } else {
+        await say(chatId, reply, keyboardForDraft(draft, chatId));
+      }
+      return true;
+    }
+  }
+
+  // تصحيح وجهة: مو ع سينما… — شيل الوجهة وجاوب
+  if (isDropoffDenial(text) && draft) {
+    const denied = String(draft.dropoff || "").trim();
+    draft.dropoff = undefined;
+    const reply = denied
+      ? `صح، آسف — شلت «${denied}». الوجهة اختيارية؛ إذا بدك مكان تاني اكتب لوين، أو كمّل تأكيد الطلب.`
+      : "تمام، ما في وجهة مثبتة. إذا بدك مكان وصول اكتب لوين، أو أكّد الطلب هلق.";
+    pushAiHistory(draft, text, reply);
+    syncDraftStep(draft);
+    drafts.set(chatId, draft);
+    void persistConversationState(chatId, {
+      appendMessage: { role: "user", content: text, at: new Date().toISOString() }
+    });
+    await say(chatId, reply, keyboardForDraft(draft, chatId));
+    if (draftReadyForConfirm(draft)) await showConfirm(chatId, draft);
+    return true;
+  }
+
+  // سؤال عن الطلب/المحادثة — جاوب ولا تصرّ على الملاحظات/التأكيد
+  if (isOrderMetaQuestion(text)) {
+    if (!draft) {
+      draft = {
+        step: "start",
+        mode: "ai",
+        customerName: displayName(message.from),
+        username: message.from.username,
+        aiHistory: chatTranscripts.get(String(chatId)) || []
+      };
+    }
+    const mentionedInQ = findPlacesInText(text);
+    if (draft.dropoff && mentionedInQ.some((p) => placesOverlap(draft.dropoff, p))) {
+      draft.dropoff = undefined;
+    }
+    const ai = await interpretTaxiMessage({
+      draft,
+      userText: text,
+      customerName: draft.customerName
+    });
+    let reply = ai?.reply && String(ai.reply).trim();
+    if (!reply) {
+      if (/رقم/u.test(text)) {
+        reply = draft?.phone
+          ? `الرقم عندي ${draft.phone} لنتواصل ونبعتلك السائق. إذا بدك تغيّره ابعت رقم تاني.`
+          : "الرقم لنقدر نبعثلك السائق ونتواصل معك — مو إعلان. تكرم اكتب رقمك أو اضغط «رقمي على تيليغرام».";
+      } else if (/معلم|مالقيت|ما\s*لقيت|شو\s*صار/u.test(text)) {
+        reply =
+          "الأماكن الشخصية مثل بيت جدي/بيت عمي منثبّتها كما هي. إذا بدك تفصّل أكتر اكتب معلم أو شارع قريب.";
+      } else if (draft.dropoff) {
+        reply = `الوجهة الحالية «${draft.dropoff}» — إذا مو صحيحة قلّي لوين أو اكتب «مو ع …» لشيلها.`;
+      } else {
+        reply =
+          "ما حطيت وجهة من عندي بهالطلب؛ الوجهة اختيارية وبتكون ...... إلا إذا أنت ذكرتها. تكرم كمّللي الانطلاق أو الرقم إذا ناقص.";
+      }
+    }
+    pushAiHistory(draft, text, reply);
+    drafts.set(chatId, draft);
+    void persistConversationState(chatId, {
+      appendMessage: { role: "user", content: text, at: new Date().toISOString() }
+    });
+    await say(chatId, esc(reply), keyboardForDraft(draft, chatId));
     return true;
   }
 
@@ -406,10 +977,102 @@ async function handleAiText(chatId, message, text) {
       mode: "ai",
       customerName: displayName(message.from),
       username: message.from.username,
-      // لا نملأ الرقم المحفوظ تلقائيًا — نعرضه بزر «رقمي السابق» أو رقم تاني
+      // طلب جديد: بلا تاريخ أماكن قديمة حتى ما يننسخ الانطلاق السابق
       aiHistory: []
     };
     drafts.set(chatId, draft);
+  }
+
+  // «بدي سيارة» لحاله = طلب جديد: امسح انطلاق/خيارات قديمة واسأل المكان من أول وجديد
+  if (isBareCarRequest(text)) {
+    draft.pickup = undefined;
+    draft.pickupLat = undefined;
+    draft.pickupLng = undefined;
+    draft.dropoff = undefined;
+    draft.pickupPrecise = false;
+    draft.waitingPickupDetail = false;
+    draft.waitingUnknownArea = false;
+    draft.pickupAmbiguous = false;
+    draft.pickupCandidates = undefined;
+    draft.carTypeSettled = false;
+    draft.notesSettled = false;
+    draft.vehicleRequirement = undefined;
+    draft.vehicleCondition = "ANY";
+    draft.noteTags = [];
+    draft.notes = undefined;
+    draft.phone = undefined; // الرقم يُعرض لاحقًا بزر المحفوظ بعد المكان
+    draft.step = "pickup";
+    draft.aiHistory = [];
+    drafts.set(chatId, draft);
+    pushAiHistory(draft, text, "تكرّم، عطيني مكان الانطلاق.");
+    await advanceOrderFlow(chatId, draft);
+    return true;
+  }
+
+  // جواب سؤال «بأي حارة؟» لمعلم غير معروف — تجاهل التحية/الشكوى
+  if (draft.waitingUnknownArea || draft.step === "unknown_area") {
+    if (isGreetingText(text) || isSmallTalkText(text) || isConfusedComplaintText(text)) {
+      if (isJunkPlace(draft.pickup)) {
+        draft.pickup = undefined;
+        draft.waitingUnknownArea = false;
+        draft.pickupPrecise = false;
+        draft.step = "pickup";
+        drafts.set(chatId, draft);
+        const reply = isGreetingText(text)
+          ? buildWelcomeReply(displayName(message.from), text)
+          : "آسف 🙏 اكتب مكان الانطلاق بوضوح (حي أو معلم).";
+        await say(chatId, reply, placeAskKeyboard);
+        if (isGreetingText(text)) await say(chatId, HURRY_ORDER_TIP, placeAskKeyboard);
+        return true;
+      }
+      await say(
+        chatId,
+        isConfusedComplaintText(text)
+          ? "آسف 🙏 اكتب اسم الحارة بطرطوس، أو اضغط «ما بعرف / كمّل الطلب»."
+          : "أهلًا 😊 وين الحارة بهالمكان؟ أو اضغط «ما بعرف / كمّل الطلب».",
+        unknownAreaInline()
+      );
+      return true;
+    }
+    await applyUnknownAreaAnswer(chatId, draft, text);
+    return true;
+  }
+
+  // بانتظار الانطلاق: اقبل أي معلم/نص حر — ويدعم رسالة واحدة (مكان+رقم+نوع+ملاحظات)
+  if (
+    draft.step === "pickup" ||
+    unresolvedPlace(draft.pickup) ||
+    (draft.step === "start" && !draft.pickup)
+  ) {
+    const localShot = extractLocalFields(text);
+    const freePickup = localShot.pickup || extractFreePlaceLabel(text);
+    if (freePickup && !isJunkPlace(freePickup)) {
+      draft.pickup = freePickup.slice(0, 300);
+      draft.pickupLat = undefined;
+      draft.pickupLng = undefined;
+      draft.pickupAmbiguous = false;
+      draft.pickupCandidates = undefined;
+      draft.waitingUnknownArea = false;
+      applyAiFields(draft, localShot, toWesternDigits, memory);
+      if (isPersonalPlace(draft.pickup) || !isBroadAreaPlace(draft.pickup)) {
+        draft.pickupPrecise = true;
+        draft.waitingPickupDetail = false;
+        attachNeighborhoodArea(draft);
+      } else {
+        draft.pickupPrecise = false;
+      }
+      syncDraftStep(draft);
+      drafts.set(chatId, draft);
+      pushAiHistory(draft, text, `تمام، الانطلاق: ${draft.pickup}`);
+      if (needsPickupDetail(draft)) {
+        await askPickupDetail(chatId, draft);
+      } else if (shouldAskUnknownArea(draft.pickup)) {
+        await askUnknownArea(chatId, draft);
+      } else {
+        await advanceOrderFlow(chatId, draft);
+      }
+      return true;
+    }
   }
 
   // تأكيد نصي صريح أثناء خطوة التأكيد بدون انتظار النموذج
@@ -499,11 +1162,12 @@ async function handleAiText(chatId, message, text) {
     return false;
   }
 
-  if (ai?.intent === "cancel_order") {
+  if (ai?.intent === "cancel_order" && isCancelOrderRequest(text)) {
     try {
       await cancelLatestOrder(chatId);
       drafts.delete(chatId);
       rememberCustomer(chatId, { lastOrderAt: null, awaitingFeedback: false });
+      await persistConversationState(chatId, { clearDraft: true });
       await showMenu(chatId, `❌ <b>تم إلغاء الطلب</b>\n${esc(ai.reply || "تم الإلغاء.")}`);
     } catch (error) {
       const reason = error instanceof Error ? error.message : "ما قدرنا نلغي";
@@ -512,64 +1176,159 @@ async function handleAiText(chatId, message, text) {
     return true;
   }
 
-  if (ai?.intent === "cancel") {
+  // لا تلغِ المسودة بمجرّد تخمين النموذج — إلا إذا الزبون طلب الإلغاء صراحة
+  if (ai?.intent === "cancel" && (isAbortDraftRequest(text) || isCancel(text))) {
+    drafts.delete(chatId);
+    await persistConversationState(chatId, { clearDraft: true });
     pushAiHistory(draft, text, ai.reply);
     await showMenu(chatId, `❌ <b>انلغى الطلب</b>\n${esc(ai.reply)}`);
     return true;
   }
 
   if (ai?.intent === "courtesy" && !draftIsActive(draft)) {
-    drafts.delete(chatId);
     const reply = ai.reply || buildCourtesyReply(memory);
+    // لا تمسح السياق المحفوظ ولا ترد سلام إذا الزبون ما سلّم
     await say(chatId, esc(reply), menuKeyboard);
+    await persistConversationState(chatId, {
+      appendMessage: { role: "user", content: text, at: new Date().toISOString() }
+    });
     return true;
   }
 
-  // تفاصيل أدق على حي عام (بعد ما يصير الرقم جاهز)
-  if (draft.phone && draft.pickup && (draft.waitingPickupDetail || draft.step === "pickup_detail")) {
+  // تفاصيل أدق على مكان/حي — بالغمقة الشرقية، عند فلافل… (ما نستبدل الاسم الأصلي)
+  const detailingNow =
+    Boolean(draft.pickup) &&
+    (draft.waitingPickupDetail ||
+      draft.step === "pickup_detail" ||
+      (isAreaDetailText(text) && !isSendCarToPlace(text) && !userMentionsDestination(text)));
+  if (detailingNow) {
     const digits = toWesternDigits(text).replace(/\D/g, "");
     const isPhoneOnly =
       digits.length >= 8 && digits.length <= 15 && !/[A-Za-z\u0621-\u064A]/.test(text);
-    if (
-      !isPhoneOnly &&
+    const looksLikePlaceDetail =
       text.length >= 2 &&
+      !isPhoneOnly &&
       !isGreetingText(text) &&
+      !isSmallTalkText(text) &&
       !isCancelOrderRequest(text) &&
-      !isExplicitConfirmText(text)
-    ) {
-      const detail = text.slice(0, 200);
-      if (!String(draft.pickup).includes(detail)) {
-        draft.pickup = `${draft.pickup} — ${detail}`;
+      !isExplicitConfirmText(text) &&
+      !/^مافي|ما\s*في|بدون/u.test(text.trim());
+    if (looksLikePlaceDetail) {
+      let detail = text.slice(0, 200).trim();
+      detail = detail
+        .replace(/^(?:ب|في|بال)\s*/u, "")
+        .replace(/^ال(?=ال)/u, "")
+        .trim();
+      const resolvedDetail = resolvePlaceLabel(detail) || detail;
+      if (resolvedDetail && !String(draft.pickup).includes(resolvedDetail.replace(/^ال/u, ""))) {
+        draft.pickup = `${draft.pickup} — ${resolvedDetail}`;
       }
       draft.pickupPrecise = true;
       draft.waitingPickupDetail = false;
+      local.pickup = null;
+      if (local.dropoff && (placesOverlap(resolvedDetail, local.dropoff) || placesOverlap(draft.pickup, local.dropoff))) {
+        local.dropoff = null;
+      }
     }
   }
 
-  const merged = mergeFields(ai?.fields, local, draft);
+  const merged = mergeFields(ai?.fields, local, draft, text);
   if (merged.useSavedPhone && memory?.phone) {
     merged.phone = memory.phone;
   }
+  // لا تسمح للـ AI يكتب وجهة من تفاصيل الانطلاق أو رقم داخل المكان
+  if (merged.dropoff && draft.pickup && placesOverlap(draft.pickup, merged.dropoff)) {
+    merged.dropoff = null;
+  }
+  if (!userMentionsDestination(text)) {
+    merged.dropoff = null;
+  }
+  if (isPhoneOnlyMessage(text)) {
+    merged.pickup = null;
+    merged.dropoff = null;
+  }
+  const prevPickup = draft.pickup;
   applyAiFields(draft, merged, toWesternDigits, memory);
   if (draft.pickup && draft.dropoff && placesOverlap(draft.pickup, draft.dropoff)) {
     draft.dropoff = undefined;
   }
-  if (draft.pickup && !isBroadAreaPlace(draft.pickup)) {
+
+  // أماكن شخصية (بيت جدي/عمي) تُقبل كما هي — بدون بحث غوغل/معلم
+  if (draft.pickup && isPersonalPlace(draft.pickup)) {
+    draft.pickupPrecise = true;
+    draft.pickupAmbiguous = false;
+    draft.pickupCandidates = undefined;
+  }
+
+  // معلم معروف بحارة من neighborhoods.json → الهنكار — الغمقة الشرقية مباشرة
+  if (draft.pickup && !draft.pickupPrecise) {
+    attachNeighborhoodArea(draft);
+  }
+
+  // بحث حي عن المكان العام فقط عند أول تثبيت انطلاق من نص
+  if (
+    draft.pickup &&
+    draft.pickup !== prevPickup &&
+    !Number.isFinite(draft.pickupLat) &&
+    !isPersonalPlace(draft.pickup) &&
+    !draft.pickupPrecise
+  ) {
+    const candidates = findPlacesInText(draft.pickup);
+    if (candidates.length > 1) {
+      draft.pickupAmbiguous = true;
+      draft.pickupCandidates = candidates.slice(0, 4);
+      draft.pickupPrecise = false;
+      syncDraftStep(draft);
+      drafts.set(chatId, draft);
+      const list = candidates
+        .slice(0, 4)
+        .map((c, i) => `${i + 1}) ${c}`)
+        .join("\n");
+      const reply = `لقينا أكثر من مكان قريب من «${draft.pickup}»:\n${list}\nأي واحد قصدك؟ اكتب الرقم أو الاسم.`;
+      pushAiHistory(draft, text, reply);
+      await say(chatId, esc(reply), placeAskKeyboard);
+      void persistConversationState(chatId, {
+        appendMessage: { role: "user", content: text, at: new Date().toISOString() }
+      });
+      return true;
+    }
+    const live = await resolvePlaceLabelLive(draft.pickup);
+    if (live) draft.pickup = live;
+    attachNeighborhoodArea(draft);
+    draft.pickupAmbiguous = false;
+  }
+
+  if (draft.pickup && !isBroadAreaPlace(draft.pickup) && !draft.pickupAmbiguous && !needsPickupDetail(draft)) {
     draft.pickupPrecise = true;
   }
+  // لا تعلّم precise على حي عام قبل التفصيل
+  if (draft.pickup && isBroadAreaPlace(draft.pickup) && !/[—\-]/.test(draft.pickup)) {
+    draft.pickupPrecise = false;
+  }
+
   syncDraftStep(draft);
+
+  const answering = ai?.intent === "answer" || isOrderMetaQuestion(text) || isDropoffDenial(text);
 
   const localReply = buildLocalReply(draft, memory);
   const aiReply =
     ai?.reply && ai.reply !== "تمام، كمّللي التفاصيل." ? ai.reply : null;
+  const preferLocal =
+    shouldPreferLocalReply(aiReply || "", draft, text) ||
+    (isSendCarToPlace(text) && Boolean(draft.pickup)) ||
+    detailingNow ||
+    needsPickupDetail(draft);
   const replyText =
-    (aiReply && !shouldPreferLocalReply(aiReply, draft) ? aiReply : null) || localReply;
+    (aiReply && (answering || !preferLocal) ? aiReply : null) || localReply;
 
   pushAiHistory(draft, text, replyText);
   drafts.set(chatId, draft);
+  void persistConversationState(chatId, {
+    appendMessage: { role: "user", content: text, at: new Date().toISOString() }
+  });
 
-  if (draft.step === "pickup_detail" && !draft.pickupPrecise) {
-    await askPickupDetail(chatId, draft);
+  if (answering) {
+    await say(chatId, esc(replyText), keyboardForDraft(draft, chatId));
     return true;
   }
 
@@ -585,26 +1344,19 @@ async function handleAiText(chatId, message, text) {
     return true;
   }
 
-  // لا تعرض التأكيد إلا إذا الحقول مكتملة فعليًا (مو بس intent من النموذج)
-  if (draftReadyForConfirm(draft)) {
-    if (!draft.notesSettled && draft.notes === undefined && ai?.intent !== "ready_to_confirm") {
-      draft.step = "notes";
-      drafts.set(chatId, draft);
-      await say(chatId, `${esc(replyText)}\n\n📝 في ملاحظة؟ اكتبها، أو اضغط «بدون ملاحظة».`, notesKeyboard);
-      return true;
-    }
-    try {
-      draft.fareQuote = await fetchFareQuote();
-      draft.minFare = draft.fareQuote.minFare;
-    } catch {
-      draft.minFare = 150;
-    }
-    await showConfirm(chatId, draft);
+  // معلم جديد مو بالمعجم → اسأل الحارة مرة واحدة قبل الرقم
+  if (
+    draft.pickup &&
+    draft.pickup !== prevPickup &&
+    !draft.waitingUnknownArea &&
+    shouldAskUnknownArea(draft.pickup)
+  ) {
+    await askUnknownArea(chatId, draft);
     return true;
   }
 
-  const markup = keyboardForDraft(draft, chatId);
-  await say(chatId, esc(replyText), markup);
+  // خطوة واحدة فقط في كل رد
+  await advanceOrderFlow(chatId, draft);
   return true;
 }
 
@@ -621,29 +1373,119 @@ async function callTelegram(method, body) {
   return payload.result;
 }
 
-function say(chatId, text, replyMarkup) {
-  return callTelegram("sendMessage", {
-    chat_id: chatId,
-    text,
-    parse_mode: "HTML",
-    reply_markup: replyMarkup
+/** لما الزبون يبعت فويس — نرد فويس وما منكتب اللي سمعناه */
+const voiceReplyChats = new Set();
+
+function beginVoiceReply(chatId) {
+  voiceReplyChats.add(String(chatId));
+}
+
+function endVoiceReply(chatId) {
+  voiceReplyChats.delete(String(chatId));
+}
+
+function wantsVoiceReply(chatId) {
+  return voiceReplyChats.has(String(chatId));
+}
+
+function plainTextForSpeech(value) {
+  return String(value ?? "")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/[🎧📍🏁📱🚗✨📝💰➕✅❌⚠️📌👇]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+async function sendTelegramVoice(chatId, audioBuf, replyMarkup) {
+  const form = new FormData();
+  form.append("chat_id", String(chatId));
+  form.append("voice", new Blob([audioBuf], { type: "audio/ogg" }), "reply.ogg");
+  if (replyMarkup != null) {
+    form.append("reply_markup", JSON.stringify(replyMarkup));
+  }
+  const res = await fetch(`https://api.telegram.org/bot${token}/sendVoice`, {
+    method: "POST",
+    body: form
   });
+  const payload = await res.json().catch(() => ({}));
+  if (!res.ok || payload.ok === false) {
+    throw new Error(payload.description || "Telegram sendVoice failed");
+  }
+  return payload.result;
 }
 
-function showMenu(
-  chatId,
-  text = "🚕 <b>أهلا وسهلا فيك بـ تاكسي برو Taxi Bro</b>\nكيف فيني ساعدك اليوم؟ إذا بدك سيارة اختار من تحت، أو اكتبلي وين بدك تنطلق:"
-) {
+async function say(chatId, text, replyMarkup) {
+  const raw = String(text ?? "");
+  const plain = plainTextForSpeech(raw);
+  const keyboardOnly = !plain || plain === "…" || /^👇+$/u.test(plain);
+
+  // رد فويس على فويس — بدون كتابة نص الرد (الأزرار تبقى برسالة قصيرة)
+  if (wantsVoiceReply(chatId) && !keyboardOnly && isVoiceTranscriptionEnabled()) {
+    try {
+      await callTelegram("sendChatAction", { chat_id: chatId, action: "record_voice" }).catch(() => {});
+      const audio = await synthesizeSpeech(plain);
+      await sendTelegramVoice(chatId, audio, replyMarkup ?? undefined);
+      return;
+    } catch (error) {
+      console.error("[telegram] tts", error);
+      // سقوط للنص إذا فشل الصوت
+    }
+  }
+
+  const body = {
+    chat_id: chatId,
+    text: raw,
+    parse_mode: "HTML"
+  };
+  if (replyMarkup != null) body.reply_markup = replyMarkup;
+  return callTelegram("sendMessage", body);
+}
+
+/** محادثات أخفينا عنها ReplyKeyboard تحت الشاشة — الأزرار Inline فوق الرسالة */
+const clearedReplyKb = new Set();
+
+async function sayForTyping(chatId, text, inlineMarkup) {
+  const body = String(text ?? "").trim() || "…";
+  // تيليغرام يرفض النص الفارغ/ZWSP — نفك الـ ReplyKeyboard مع الرسالة الفعلية ثم نرفق Inline
+  if (!clearedReplyKb.has(chatId)) {
+    await say(chatId, body, hideReplyKeyboard);
+    clearedReplyKb.add(chatId);
+    if (inlineMarkup) {
+      await say(chatId, "👇", inlineMarkup);
+    }
+    return;
+  }
+  await say(chatId, body, inlineMarkup || undefined);
+}
+
+async function resetOrderDraft(chatId) {
   drafts.delete(chatId);
-  return say(chatId, text, menuKeyboard);
+  clearedReplyKb.delete(chatId);
+  chatTranscripts.delete(String(chatId));
+  // أبقِ hydrated لكن بدون مسودة قديمة؛ امسح المسودة والسجل من الـ DB
+  await persistConversationState(chatId, { clearDraft: true, clearMessages: true });
 }
 
-function showPhone(chatId) {
+async function showMenu(
+  chatId,
+  text = "🚕 <b>أهلا وسهلا فيك بـ تاكسي برو Taxi Bro</b>\nكيف فيني ساعدك اليوم؟ اكتبلي من وين بدك السيارة."
+) {
+  await resetOrderDraft(chatId);
+  await say(chatId, text, menuKeyboard);
+  await say(chatId, HURRY_ORDER_TIP, menuKeyboard);
+}
+
+async function showPhone(chatId) {
   const memory = getCustomerMemory(chatId);
   const hint = memory?.phone
-    ? `في رقم محفوظ ${memory.phone} — اضغط «رقمي السابق» أو ابعت رقم تاني.`
-    : "اكتب الرقم كامل، أو اضغط «رقمي على تيليغرام».";
-  return say(chatId, `📱 <b>رقم التواصل</b>\n${esc(hint)}`, phoneKeyboardFor(memory));
+    ? `تكرّم، في رقم محفوظ ${memory.phone} — اضغط «رقمي السابق» أو اكتب رقم تاني.`
+    : "تكرّم، عطيني رقم تلفونك (مثل 0933123456) أو اضغط «رقمي على تيليغرام».";
+  await sayForTyping(chatId, `📱 <b>رقم التواصل</b>\n${esc(hint)}`, phoneInlineFor(memory));
 }
 
 function money(value) {
@@ -693,14 +1535,14 @@ async function captureLocation(chatId, draft, location) {
   draft.pickupLat = location.latitude;
   draft.pickupLng = location.longitude;
   drafts.set(chatId, draft);
-  await say(chatId, "🔄 <b>عم دور على أقرب معلم...</b>", keyboard([[btn(CANCEL, { style: "danger" })]]));
+  await say(chatId, "🔄 <b>عم دور على أقرب معلم...</b>", hideReplyKeyboard);
   try {
     draft.pickup = await resolvePlace(location.latitude, location.longitude);
   } catch (error) {
     const reason = error instanceof Error ? error.message : "ما قدرنا نلاقي معلم قريب";
     if (draft.mode === "current" && !draft.phone) {
       drafts.delete(chatId);
-      await say(chatId, `⚠️ ${esc(reason)}\nاضغط «لموقعي هاد» مرة تانية.`, menuKeyboard);
+      await say(chatId, `⚠️ ${esc(reason)}\nابعت موقعك من الخريطة مرة تانية، أو اكتب المكان.`, placeAskKeyboard);
       return;
     }
     draft.step = "pickup";
@@ -743,10 +1585,10 @@ async function submitOrder(input) {
 }
 
 async function enrichDraftPlacesFromMaps(draft) {
-  if (draft.pickup) {
+  if (draft.pickup && !isPersonalPlace(draft.pickup)) {
     draft.pickup = (await resolvePlaceLabelLive(draft.pickup)) || draft.pickup;
   }
-  if (draft.dropoff && draft.dropoff !== DEFAULT_DROPOFF) {
+  if (draft.dropoff && draft.dropoff !== DEFAULT_DROPOFF && !isPersonalPlace(draft.dropoff)) {
     draft.dropoff = (await resolvePlaceLabelLive(draft.dropoff)) || draft.dropoff;
   }
 }
@@ -760,14 +1602,18 @@ async function showConfirm(chatId, draft) {
   draft.step = "confirm";
   drafts.set(chatId, draft);
   const notes = draft.notes?.trim() ? esc(draft.notes.trim()) : "ما في";
+  const condition =
+    draft.vehicleCondition === "NEW" ? "حديثة" : draft.vehicleCondition === "OLD" ? "قديمة" : "غير محدد";
   await say(
     chatId,
     [
       "🚕 <b>هيك الطلب</b>",
       "",
       `📍 <b>من:</b> ${esc(draft.pickup)}`,
-      `🏁 <b>إلى:</b> ${esc(draft.dropoff)}`,
+      `🏁 <b>إلى:</b> ${esc(draft.dropoff || DEFAULT_DROPOFF)}`,
       `📱 <b>الرقم:</b> ${esc(draft.phone)}`,
+      `🚗 <b>نوع السيارة:</b> ${esc(carTypeLabel(draft))}`,
+      `✨ <b>حالة السيارة:</b> ${esc(condition)}`,
       `📝 <b>ملاحظات:</b> ${notes}`,
       `💰 <b>أجرة أول 2 كم:</b> ${esc(money(quote.minFare))}`,
       `➕ <b>بعد الـ 2 كم:</b> ${esc(money(quote.per100mFare))} لكل 100 متر`,
@@ -789,23 +1635,155 @@ function noteLine(draft) {
   return parts.length > 0 ? parts.join("\n") : undefined;
 }
 
-function askPickup(chatId, draft) {
+async function askPickup(chatId, draft) {
   if (draft.pickup && !unresolvedPlace(draft.pickup)) {
     draft.step = "notes";
     drafts.set(chatId, draft);
-    return say(
+    await sayForTyping(
       chatId,
       "📝 <b>في ملاحظة أو وجهة؟</b>\nاكتبها إذا في، أو اضغط «بدون ملاحظة».",
-      notesKeyboard
+      notesInline()
     );
+    return;
   }
   draft.step = "pickup";
   drafts.set(chatId, draft);
-  return say(
+  clearedReplyKb.delete(chatId);
+  clearedReplyKb.delete(chatId);
+  await say(
     chatId,
-    "📌 <b>من وين بدك السيارة؟</b>\nاكتب المكان، أو اضغط «حدد من الخريطة».",
-    otherPlaceKeyboard
+    "📌 <b>من وين بدك السيارة؟</b>\nاكتب اسم المكان أو الحي.",
+    placeAskKeyboard
   );
+}
+
+async function handleCallbackQuery(query) {
+  const chatId = query.message?.chat?.id;
+  const data = String(query.data ?? "");
+  if (!chatId || !data) return;
+  try {
+    await callTelegram("answerCallbackQuery", { callback_query_id: query.id });
+  } catch {
+    /* ignore */
+  }
+
+  await ensureConversationHydrated(chatId);
+
+  if (data === "cancel") {
+    await showMenu(chatId, "❌ <b>انلغى الطلب</b>\nإذا بدك، اختار من جديد.");
+    return;
+  }
+
+  if (data === "want_contact") {
+    clearedReplyKb.delete(chatId);
+    await say(chatId, "📱 اضغط الزر الأزرق لمشاركة رقمك على تيليغرام:", contactReplyKeyboard);
+    return;
+  }
+
+  let draft = drafts.get(chatId);
+  const memory = getCustomerMemory(chatId);
+
+  if (data === "area_skip") {
+    if (!draft?.pickup) return;
+    draft.waitingUnknownArea = false;
+    draft.pickupPrecise = true;
+    drafts.set(chatId, draft);
+    await say(chatId, "تمام، كمّلنا بالمكان كما هو ✅");
+    await advanceOrderFlow(chatId, draft);
+    return;
+  }
+
+  if (data === "saved_phone" && memory?.phone) {
+    if (!draft) {
+      draft = {
+        step: "phone",
+        mode: "ai",
+        customerName: displayName(query.from),
+        username: query.from?.username,
+        aiHistory: []
+      };
+    }
+    draft.phone = memory.phone;
+    drafts.set(chatId, draft);
+    await advanceOrderFlow(chatId, draft);
+    return;
+  }
+
+  if (data === "car_private" || data === "car_public" || data === "car_any") {
+    if (!draft) return;
+    draft.vehicleRequirement =
+      data === "car_private" ? "PRIVATE" : data === "car_public" ? "PUBLIC" : "ANY";
+    draft.carTypeSettled = true;
+    drafts.set(chatId, draft);
+    await say(
+      chatId,
+      data === "car_private"
+        ? "تمام، سيارة خاصة ✅"
+        : data === "car_public"
+          ? "تمام، سيارة عامة (صفراء) ✅"
+          : "تمام، نوع السيارة غير مهم ✅"
+    );
+    await advanceOrderFlow(chatId, draft);
+    return;
+  }
+
+  if (data === "note_pet") {
+    if (!draft) return;
+    appendNoteTag(draft, "معه حيوان أليف");
+    drafts.set(chatId, draft);
+    await sayForTyping(
+      chatId,
+      "🐾 تم إضافة «معه حيوان أليف».\nتقدر تضيف كمان أو تكتب ملاحظة، أو اضغط «بدون ملاحظة» للمتابعة.",
+      notesInline()
+    );
+    return;
+  }
+
+  if (data === "note_modern") {
+    if (!draft) return;
+    draft.vehicleCondition = "NEW";
+    appendNoteTag(draft, "سيارة حديثة");
+    drafts.set(chatId, draft);
+    await sayForTyping(
+      chatId,
+      "✨ تم: سيارة حديثة.\nتقدر تضيف كمان أو تكتب ملاحظة، أو اضغط «بدون ملاحظة» للمتابعة.",
+      notesInline()
+    );
+    return;
+  }
+
+  if (data === "no_notes") {
+    if (!draft) return;
+    if (!draft.notes?.trim() && (!draft.noteTags || draft.noteTags.length === 0)) {
+      draft.notes = undefined;
+    } else if (Array.isArray(draft.noteTags) && draft.noteTags.length) {
+      draft.notes = draft.noteTags.join("، ");
+    }
+    draft.notesSettled = true;
+    drafts.set(chatId, draft);
+    await advanceOrderFlow(chatId, draft);
+    return;
+  }
+
+  if (data === "confirm") {
+    if (!draft) {
+      await showMenu(chatId);
+      return;
+    }
+    if (!draft.carTypeSettled) {
+      await advanceOrderFlow(chatId, draft);
+      return;
+    }
+    if (!draft.notesSettled) {
+      await advanceOrderFlow(chatId, draft);
+      return;
+    }
+    if (draftReadyForConfirm(draft)) {
+      await finalizeConfirmedOrder(chatId, draft);
+      return;
+    }
+    await advanceOrderFlow(chatId, draft);
+  }
 }
 
 async function botIsEnabled() {
@@ -865,25 +1843,54 @@ async function deliverResumeNotices() {
 async function handle(message) {
   if (message.chat.type !== "private" || !message.from) return;
   const chatId = message.chat.id;
-  const text = message.text?.trim() ?? "";
+  let text = message.text?.trim() ?? "";
+  const voiceFileId = getVoiceFileId(message);
 
   if (!(await botIsEnabled())) {
     await sayMaintenance(chatId);
     return;
   }
 
-  if (!drafts.has(chatId) && message.location) {
-    const draft = {
-      step: "start",
-      mode: "current",
-      customerName: displayName(message.from),
-      username: message.from.username
-    };
-    drafts.set(chatId, draft);
-    await captureLocation(chatId, draft, message.location);
+  await ensureConversationHydrated(chatId);
+
+  if (message.location) {
+    await say(
+      chatId,
+      "ما منستخدم موقع GPS 🚕\nتكرم اكتب مكان الانطلاق نصًا (حي أو معلم).",
+      hideReplyKeyboard
+    );
     return;
   }
 
+  // فويس / تسجيل صوتي → تفريغ صامت ثم رد فويس (بدون كتابة اللي انسمع)
+  if (!text && voiceFileId) {
+    if (!isVoiceTranscriptionEnabled()) {
+      await say(
+        chatId,
+        "حاليًا ما فيني أفرّغ الفويس 🎧\nتكرم اكتب طلبك نصًا (المكان، نوع السيارة، الرقم).",
+        hideReplyKeyboard
+      );
+      return;
+    }
+    beginVoiceReply(chatId);
+    try {
+      await callTelegram("sendChatAction", { chat_id: chatId, action: "record_voice" }).catch(() => {});
+      text = await transcribeTelegramVoice({ token, fileId: voiceFileId });
+      console.info("[telegram] voice transcript", chatId, text);
+    } catch (error) {
+      endVoiceReply(chatId);
+      const reason = error instanceof Error ? error.message : "ما قدرت أفهم الفويس";
+      console.error("[telegram] voice", error);
+      await say(
+        chatId,
+        `⚠️ ${esc(reason)}\nعيد الفويس أو اكتب نصًا.`,
+        hideReplyKeyboard
+      );
+      return;
+    }
+  }
+
+  try {
   if (text === "/start" || isCancel(text)) {
     await showMenu(
       chatId,
@@ -892,23 +1899,15 @@ async function handle(message) {
     return;
   }
 
-  if (text === CURRENT || text === "طلب سيارة لموقعي الحالي" || text === OTHER || text === "طلب سيارة لموقع آخر") {
-    const mode = text === OTHER || text === "طلب سيارة لموقع آخر" ? "other" : "current";
-    const draft = {
-      step: "phone",
-      mode,
-      customerName: displayName(message.from),
-      username: message.from.username
-    };
-    drafts.set(chatId, draft);
-    await showPhone(chatId);
-    return;
-  }
-
-  // نص حر → الذكاء الاصطناعي (مع بقاء الأزرار للمسارات التقليدية)
+  // نص حر (أو فويس مفرّغ) → الذكاء الاصطناعي (مع بقاء الأزرار للمسارات التقليدية)
   if (text && !message.location && !message.contact) {
     const handledByAi = await handleAiText(chatId, message, text);
     if (handledByAi) return;
+    // لا تعرض ترحيب /start إذا النموذج ما فهم — حافظ على السياق
+    if (isTelegramAiEnabled() && !isReservedBotText(text) && !drafts.has(chatId)) {
+      await say(chatId, "ما فهمت عليك تمام 🚕\nاكتب من وين بدك السيارة (اسم المكان أو الحي).", placeAskKeyboard);
+      return;
+    }
   }
 
   const draft = drafts.get(chatId);
@@ -927,13 +1926,13 @@ async function handle(message) {
       }
       draft.phone = digits;
       drafts.set(chatId, draft);
-      await askPickup(chatId, draft);
+      await advanceOrderFlow(chatId, draft);
       return;
     }
     if (isSavedPhoneButton(text, memory) && memory?.phone) {
       draft.phone = memory.phone;
       drafts.set(chatId, draft);
-      await askPickup(chatId, draft);
+      await advanceOrderFlow(chatId, draft);
       return;
     }
     if (text === USE_MY_NUMBER || text === "استخدام رقمي الحالي") {
@@ -945,7 +1944,7 @@ async function handle(message) {
     if (!hasLetters && typed.length >= 8 && typed.length <= 15) {
       draft.phone = typed;
       drafts.set(chatId, draft);
-      await askPickup(chatId, draft);
+      await advanceOrderFlow(chatId, draft);
       return;
     }
     await say(
@@ -959,23 +1958,31 @@ async function handle(message) {
   }
 
   if (draft.step === "pickup") {
-    if (message.location) {
-      await captureLocation(chatId, draft, message.location);
-      return;
-    }
     if (text.length < 2 || text.startsWith("/")) {
-      await say(chatId, "✍️ اكتب مكان الانطلاق، أو اضغط «حدد من الخريطة».", otherPlaceKeyboard);
+      clearedReplyKb.delete(chatId);
+      await say(chatId, "✍️ اكتب مكان الانطلاق (حي أو معلم).", placeAskKeyboard);
       return;
     }
-    draft.pickup = text.slice(0, 300);
-    if (isBroadAreaPlace(draft.pickup) && !draft.pickupPrecise) {
+    const freePickup = extractLocalFields(text).pickup || extractFreePlaceLabel(text) || text.slice(0, 300);
+    draft.pickup = freePickup.slice(0, 300);
+    draft.waitingUnknownArea = false;
+    attachNeighborhoodArea(draft);
+    if (isBroadAreaPlace(draft.pickup) && !draft.pickupPrecise && !/[—\-]/.test(draft.pickup)) {
       await askPickupDetail(chatId, draft);
       return;
     }
     draft.pickupPrecise = true;
-    draft.step = "notes";
     drafts.set(chatId, draft);
-    await say(chatId, "📝 <b>في ملاحظة أو وجهة؟</b>\nاكتبها إذا في، أو اضغط «بدون ملاحظة».", notesKeyboard);
+    if (shouldAskUnknownArea(draft.pickup)) {
+      await askUnknownArea(chatId, draft);
+      return;
+    }
+    await advanceOrderFlow(chatId, draft);
+    return;
+  }
+
+  if (draft.step === "unknown_area" || draft.waitingUnknownArea) {
+    await applyUnknownAreaAnswer(chatId, draft, text);
     return;
   }
 
@@ -987,9 +1994,8 @@ async function handle(message) {
     draft.pickup = `${draft.pickup} — ${text.slice(0, 200)}`;
     draft.pickupPrecise = true;
     draft.waitingPickupDetail = false;
-    draft.step = "notes";
     drafts.set(chatId, draft);
-    await say(chatId, "📝 <b>في ملاحظة أو وجهة؟</b>\nاكتبها إذا في، أو اضغط «بدون ملاحظة».", notesKeyboard);
+    await advanceOrderFlow(chatId, draft);
     return;
   }
 
@@ -1000,32 +2006,86 @@ async function handle(message) {
     } else {
       draft.dropoff = text.slice(0, 300);
     }
-    draft.step = "notes";
     drafts.set(chatId, draft);
-    await say(chatId, "📝 <b>في ملاحظة؟</b>\nاكتبها إذا في، أو اضغط «بدون ملاحظة».", notesKeyboard);
+    await advanceOrderFlow(chatId, draft);
+    return;
+  }
+
+  if (draft.step === "car_type") {
+    if (/خاص/u.test(text)) {
+      draft.vehicleRequirement = "PRIVATE";
+      draft.carTypeSettled = true;
+      drafts.set(chatId, draft);
+      await advanceOrderFlow(chatId, draft);
+      return;
+    }
+    if (/عام|صفرا|صفراء|تكسي/u.test(text)) {
+      draft.vehicleRequirement = "PUBLIC";
+      draft.carTypeSettled = true;
+      drafts.set(chatId, draft);
+      await advanceOrderFlow(chatId, draft);
+      return;
+    }
+    if (/غير\s*مهم|أي\s*شي|اي\s*شي|ما\s*بهم/u.test(text)) {
+      draft.vehicleRequirement = "ANY";
+      draft.carTypeSettled = true;
+      drafts.set(chatId, draft);
+      await advanceOrderFlow(chatId, draft);
+      return;
+    }
+    await sayForTyping(
+      chatId,
+      "🚗 شو بتحب السيارة؟ اختار من الأزرار: خاصة، عامة (صفراء)، أو غير مهم.",
+      carTypeInline()
+    );
     return;
   }
 
   if (draft.step === "notes") {
     if (!text) {
-      await say(chatId, "📝 اكتب الملاحظة، أو اضغط «بدون ملاحظة».", notesKeyboard);
+      await sayForTyping(
+        chatId,
+        "📝 اكتب الملاحظة، أو اختار من الأزرار، أو اضغط «بدون ملاحظة».",
+        notesInline()
+      );
       return;
     }
-    draft.notes = text === NO_NOTES || text === "بدون ملاحظات" ? undefined : text.slice(0, 2000);
-    draft.notesSettled = true;
+    if (text === NO_NOTES || text === "بدون ملاحظات") {
+      if (!draft.notes?.trim() && (!draft.noteTags || !draft.noteTags.length)) {
+        draft.notes = undefined;
+      }
+      draft.notesSettled = true;
+    } else if (/حيوان|اليف|أليف/u.test(text)) {
+      appendNoteTag(draft, "معه حيوان أليف");
+      await sayForTyping(
+        chatId,
+        "🐾 تم. تقدر تضيف كمان أو اضغط «بدون ملاحظة» للمتابعة.",
+        notesInline()
+      );
+      drafts.set(chatId, draft);
+      return;
+    } else if (/حديثة|حديثه|جديدة/u.test(text)) {
+      draft.vehicleCondition = "NEW";
+      appendNoteTag(draft, "سيارة حديثة");
+      await sayForTyping(
+        chatId,
+        "✨ تم. تقدر تضيف كمان أو اضغط «بدون ملاحظة» للمتابعة.",
+        notesInline()
+      );
+      drafts.set(chatId, draft);
+      return;
+    } else {
+      draft.notes = text.slice(0, 2000);
+      draft.notesSettled = true;
+    }
+    drafts.set(chatId, draft);
     if (unresolvedPlace(draft.pickup)) {
       draft.step = "pickup";
       drafts.set(chatId, draft);
-      await say(chatId, "⚠️ مكان الانطلاق مو واضح. اكتبه أو حدده من الخريطة.", otherPlaceKeyboard);
+      await say(chatId, "⚠️ مكان الانطلاق مو واضح. اكتب الحي أو معلم قريب.", otherPlaceKeyboard);
       return;
     }
-    try {
-      draft.fareQuote = await fetchFareQuote();
-      draft.minFare = draft.fareQuote.minFare;
-    } catch {
-      draft.minFare = 150;
-    }
-    await showConfirm(chatId, draft);
+    await advanceOrderFlow(chatId, draft);
     return;
   }
 
@@ -1035,6 +2095,9 @@ async function handle(message) {
       return;
     }
     await finalizeConfirmedOrder(chatId, draft);
+  }
+  } finally {
+    endVoiceReply(chatId);
   }
 }
 
@@ -1046,11 +2109,15 @@ async function poll() {
       const updates = await callTelegram("getUpdates", {
         offset,
         timeout: 25,
-        allowed_updates: ["message"]
+        allowed_updates: ["message", "callback_query"]
       });
       for (const update of updates) {
         offset = update.update_id + 1;
-        if (update.message) {
+        if (update.callback_query) {
+          await handleCallbackQuery(update.callback_query).catch((error) => {
+            console.error("[telegram] callback", error);
+          });
+        } else if (update.message) {
           await handle(update.message).catch((error) => {
             console.error("[telegram] message", error);
           });
