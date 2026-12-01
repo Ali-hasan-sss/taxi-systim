@@ -23,7 +23,7 @@ function stripQuotes(value) {
 }
 
 function loadEnvFile(file) {
-  if (!fs.existsSync(file)) return;
+  if (!fs.existsSync(file)) return false;
   for (const line of fs.readFileSync(file, "utf8").split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith("#")) continue;
@@ -31,26 +31,47 @@ function loadEnvFile(file) {
     if (eq <= 0) continue;
     const key = trimmed.slice(0, eq).trim();
     const value = stripQuotes(trimmed.slice(eq + 1));
-    if (!process.env[key]) process.env[key] = value;
+    const cur = stripQuotes(process.env[key] ?? "");
+    if (!cur) process.env[key] = value;
   }
+  return true;
 }
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const root = path.resolve(here, "../../..");
 const botRoot = path.resolve(here, "..");
-loadEnvFile(path.join(root, ".env"));
-loadEnvFile(path.join(botRoot, ".env"));
+const root = path.resolve(here, "../../..");
+const apiRoot = path.resolve(root, "apps/api");
+
+const ENV_CANDIDATES = [
+  path.join(root, ".env"),
+  path.join(root, ".env.production"),
+  path.join(root, ".env.local"),
+  path.join(apiRoot, ".env"),
+  path.join(apiRoot, ".env.production"),
+  path.join(apiRoot, ".env.local"),
+  path.join(botRoot, ".env"),
+  path.join(botRoot, ".env.production"),
+  "/etc/taxi-office.env",
+  "/var/www/taxi-systim/.env",
+  "/var/www/taxi-systim/apps/api/.env"
+];
+
+const loadedEnvFiles = [];
+for (const file of ENV_CANDIDATES) {
+  if (loadEnvFile(file)) loadedEnvFiles.push(file);
+}
 
 const DATA_FILE = path.join(botRoot, "data/neighborhoods.json");
 const REPORT_FILE = path.join(botRoot, "data/pickup-learn-report.json");
 
 function parseArgs(argv) {
-  const out = { days: 30, min: 2, apply: false, limit: 5000 };
+  const out = { days: 30, min: 2, apply: false, limit: 5000, databaseUrl: null };
   for (const a of argv) {
     if (a === "--apply") out.apply = true;
     else if (a.startsWith("--days=")) out.days = Math.max(1, Number(a.slice(7)) || 30);
     else if (a.startsWith("--min=")) out.min = Math.max(1, Number(a.slice(6)) || 2);
     else if (a.startsWith("--limit=")) out.limit = Math.max(100, Number(a.slice(8)) || 5000);
+    else if (a.startsWith("--database-url=")) out.databaseUrl = stripQuotes(a.slice("--database-url=".length));
   }
   return out;
 }
@@ -182,10 +203,23 @@ function detectAreaInsideText(list, text) {
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
-  const databaseUrl = stripQuotes(process.env.DATABASE_URL ?? "");
+  const databaseUrl = stripQuotes(opts.databaseUrl || process.env.DATABASE_URL || "");
   if (!databaseUrl) {
-    console.error("❌ DATABASE_URL غير موجود في .env");
+    console.error("❌ DATABASE_URL غير موجود.");
+    console.error("الملفات التي جُرّبت:");
+    for (const f of ENV_CANDIDATES) {
+      console.error(`   ${fs.existsSync(f) ? "✓" : "·"} ${f}`);
+    }
+    console.error("");
+    console.error("حل سريع على السيرفر:");
+    console.error('  export DATABASE_URL="postgresql://USER:PASS@127.0.0.1:5432/taxi_office?schema=public"');
+    console.error("  pnpm --filter @taxi/telegram-bot places:learn:apply");
+    console.error("أو:");
+    console.error('  pnpm --filter @taxi/telegram-bot places:learn -- --apply --database-url="postgresql://..."');
     process.exit(1);
+  }
+  if (loadedEnvFiles.length) {
+    console.log(`🔐 env من: ${loadedEnvFiles.join(", ")}`);
   }
 
   let pg;
