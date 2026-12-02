@@ -1,4 +1,11 @@
-import { OrderBroadcastTarget, OrderSource, OrderStatus, OrderVehicleRequirement, VehicleCondition } from "@prisma/client";
+import {
+  OrderBroadcastTarget,
+  OrderSource,
+  OrderStatus,
+  OrderVehicleRequirement,
+  Prisma,
+  VehicleCondition
+} from "@prisma/client";
 import { prisma } from "../../shared/prisma";
 import { AppError } from "../../shared/app-error";
 import { nearestLandmarkName } from "../../shared/reverse-geocode";
@@ -279,6 +286,11 @@ export async function upsertTelegramConversation(input: {
   const memory =
     input.memory === undefined ? asObject(existing?.memory) : input.memory === null ? null : input.memory;
 
+  const draftJson: Prisma.InputJsonValue | typeof Prisma.DbNull | undefined =
+    draft === null ? Prisma.DbNull : draft == null ? undefined : (draft as Prisma.InputJsonValue);
+  const memoryJson: Prisma.InputJsonValue | typeof Prisma.DbNull | undefined =
+    memory === null ? Prisma.DbNull : memory == null ? undefined : (memory as Prisma.InputJsonValue);
+
   const row = await prisma.telegramConversation.upsert({
     where: { chatId },
     create: {
@@ -287,18 +299,18 @@ export async function upsertTelegramConversation(input: {
       customerPhone,
       customerName: input.customerName?.trim() || null,
       username: input.username?.trim() || null,
-      draft: draft ?? undefined,
-      memory: memory ?? undefined,
-      messages
+      draft: draftJson,
+      memory: memoryJson,
+      messages: messages as Prisma.InputJsonValue
     },
     update: {
       customerId,
       customerPhone,
       customerName: input.customerName?.trim() || existing?.customerName || null,
       username: input.username?.trim() || existing?.username || null,
-      draft: draft === null ? null : draft ?? undefined,
-      memory: memory === null ? null : memory ?? undefined,
-      messages
+      draft: draftJson,
+      memory: memoryJson,
+      messages: messages as Prisma.InputJsonValue
     }
   });
 
