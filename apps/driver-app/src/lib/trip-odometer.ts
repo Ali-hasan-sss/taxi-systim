@@ -1,8 +1,8 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
 const STORAGE_KEY = "telegram-trip-odometer";
-/** نقطة مسار جديدة تقريبًا كل 10 أمتار (محليًا بلا شبكة). */
-const MIN_STEP_METERS = 10;
+/** نقطة مسار جديدة تقريبًا كل 5 أمتار لرسم أدق وأقرب لما سلكه السائق. */
+const MIN_STEP_METERS = 5;
 const MAX_SPEED_MPS = 45;
 const MAX_TRIP_METERS = 200_000;
 const MAX_PATH_POINTS = 4_000;

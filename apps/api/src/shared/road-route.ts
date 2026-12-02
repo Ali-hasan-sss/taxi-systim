@@ -193,14 +193,17 @@ function pathHaversineMeters(points: RoadLatLng[]): number {
 function isPlausibleRoadSnap(snapped: RoadSnapResult, gpsMeters: number): boolean {
   if (!(snapped.distanceMeters > 0) || snapped.points.length < 2) return false;
   if (!(gpsMeters > 0)) return true;
-  // على الطرق الحقيقية OSRM أطول قليلاً من خط GPS؛ > ~35% غالباً التفاف مصطنع
-  if (gpsMeters >= 150 && snapped.distanceMeters > gpsMeters * 1.35) return false;
-  if (gpsMeters >= 150 && snapped.distanceMeters - gpsMeters > 2_500) return false;
+  // على الطرق الحقيقية OSRM أطول قليلاً من خط GPS؛ > ~20% غالباً التفاف مصطنع
+  if (gpsMeters >= 100 && snapped.distanceMeters > gpsMeters * 1.2) return false;
+  if (gpsMeters >= 100 && snapped.distanceMeters - gpsMeters > 1_500) return false;
+  // مسار أقصر بكثير من GPS = غالباً اختصار وهمي عبر شبكة الطرق
+  if (gpsMeters >= 200 && snapped.distanceMeters < gpsMeters * 0.7) return false;
   return true;
 }
 
 /**
  * يُرجع مسارًا مطابقًا للطرق ومسافة الطريق بالمتر، أو null إن تعذّر الاتصال/المطابقة.
+ * يفضّل /match على /route حتى لا نخترع التفافات أو طرقاً لم يسلكها السائق.
  */
 export async function snapTripToRoads(points: RoadLatLng[]): Promise<RoadSnapResult | null> {
   const baseUrl = osrmBaseUrl();
@@ -210,21 +213,16 @@ export async function snapTripToRoads(points: RoadLatLng[]): Promise<RoadSnapRes
 
   const gpsMeters = pathHaversineMeters(clean);
 
-  // نقطتان أو أثر متناثر جداً: التوجيه عبر الطرق
-  if (clean.length <= 4) {
-    const routed = await osrmRouteThrough(clean, baseUrl);
-    if (routed && isPlausibleRoadSnap(routed, gpsMeters)) return routed;
-    const matched = await osrmMatch(clean, baseUrl);
-    if (matched && isPlausibleRoadSnap(matched, gpsMeters)) return matched;
-    return null;
-  }
-
-  // أثر أغنى: المطابقة فقط — routeThrough عبر نقاط GPS يسبب غالباً ذهاباً لدوار ثم عودة
+  // المطابقة أولاً دائماً — أقرب لما سجّله GPS
   const matched = await osrmMatch(clean, baseUrl);
   if (matched && isPlausibleRoadSnap(matched, gpsMeters)) return matched;
 
-  // احتياط مقيّد: التوجيه فقط إن بقي منطقياً مقابل مسافة GPS
-  const routed = await osrmRouteThrough(clean, baseUrl);
-  if (routed && isPlausibleRoadSnap(routed, gpsMeters)) return routed;
+  // نقطتان فقط: توجيه طريق بين البداية والنهاية (للأجرة) — بحذر شديد
+  if (clean.length === 2) {
+    const routed = await osrmRouteThrough(clean, baseUrl);
+    if (routed && isPlausibleRoadSnap(routed, gpsMeters)) return routed;
+  }
+
+  // لا نستخدم routeThrough على أثر متعدد النقاط: يسبب التفافات ودوران وهمي
   return null;
 }

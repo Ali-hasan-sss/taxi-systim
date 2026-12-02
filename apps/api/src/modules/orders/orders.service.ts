@@ -2123,7 +2123,7 @@ export const ordersService = {
         const osrmOk =
           snapped.meters > 0 &&
           snapped.meters >= deviceMeters * 0.7 &&
-          snapped.meters <= deviceMeters * 1.35;
+          snapped.meters <= deviceMeters * 1.2;
         precomputedTripMeters = osrmOk ? snapped.meters : deviceMeters;
       } else {
         precomputedTripMeters = snapped.meters > 0 ? snapped.meters : deviceMeters;
@@ -2621,8 +2621,16 @@ export const ordersService = {
       select: { lat: true, lng: true, recordedAt: true }
     });
 
-    // عند العرض: طابق المسار للطرق حتى تختفي الخطوط المستقيمة للطلبات القديمة أيضًا
-    const snapped = points.length >= 2 ? await snapTripToRoads(points.map((p) => ({ lat: p.lat, lng: p.lng }))) : null;
+    // العرض = مسار GPS المحفوظ كما سلكه السائق.
+    // إعادة التوجيه عبر OSRM عند القراءة كانت تسبب التفافات وقطع مباني ومسار مختلف عن الرحلة الحقيقية.
+    // لتفعيل المطابقة للطرق عند العرض فقط: ROUTE_DISPLAY_SNAP=on
+    const displaySnapFlag = (process.env.ROUTE_DISPLAY_SNAP ?? "").trim().toLowerCase();
+    const wantDisplaySnap =
+      displaySnapFlag === "1" || displaySnapFlag === "true" || displaySnapFlag === "on" || displaySnapFlag === "yes";
+    const snapped =
+      wantDisplaySnap && points.length >= 2
+        ? await snapTripToRoads(points.map((p) => ({ lat: p.lat, lng: p.lng })))
+        : null;
     const displayPoints =
       snapped && snapped.points.length >= 2
         ? snapped.points.map((point, index) => ({
@@ -2642,7 +2650,7 @@ export const ordersService = {
       dropoffAddress: order.dropoffAddress,
       status: order.status,
       driverName: order.driver?.user.fullName?.trim() || null,
-      tripDistanceMeters: order.tripDistanceMeters ?? snapped?.distanceMeters ?? null,
+      tripDistanceMeters: order.tripDistanceMeters ?? null,
       points: displayPoints
     };
   },
