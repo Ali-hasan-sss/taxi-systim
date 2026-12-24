@@ -7,6 +7,7 @@ import {
   MapPinned,
   MessageSquareText,
   Scale,
+  ScrollText,
   Settings,
   Tag,
   Users,
@@ -34,5 +35,6 @@ export const DashboardCustomersIcon = navIcon(Contact);
 export const DashboardPromotionsIcon = navIcon(Tag);
 export const DashboardDriversIcon = navIcon(MapPinned);
 export const DashboardFinanceIcon = navIcon(Wallet);
+export const DashboardLogsIcon = navIcon(ScrollText);
 export const DashboardDebtsIcon = navIcon(Scale);
 export const DashboardSettingsIcon = navIcon(Settings);

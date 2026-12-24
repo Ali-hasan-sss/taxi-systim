@@ -1138,6 +1138,10 @@ body {
   min-width: min(100%, 280px);
 }
 
+.finance-topup-filters .finance-export-modal__field select.input-styled {
+  min-width: 160px;
+}
+
 .finance-topup-scroll {
   overflow: visible;
   max-height: none;
@@ -1557,8 +1561,9 @@ body {
   inset: 0;
   z-index: 1200;
   display: grid;
-  place-items: center;
-  padding: 24px;
+  place-items: safe center;
+  padding: 16px;
+  overflow-y: auto;
 }
 
 .finance-export-modal__backdrop {
@@ -1621,6 +1626,61 @@ body {
   display: flex;
   gap: 10px;
   justify-content: flex-end;
+}
+
+.topup-payment-method {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.topup-payment-method legend,
+.modal-form .topup-payment-method legend {
+  padding: 0;
+  margin-bottom: 8px;
+  color: var(--brand-text);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.topup-payment-method__options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.topup-payment-method__option {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 42px;
+  padding: 8px 10px;
+  border: 1px solid var(--brand-card-border);
+  border-radius: var(--radius-sm);
+  background: var(--brand-surface);
+  color: var(--brand-text);
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.topup-payment-method__option input {
+  margin: 0;
+  accent-color: var(--brand-primary);
+}
+
+.topup-payment-method__option--active {
+  border-color: var(--brand-primary);
+  background: #fff7ed;
+  color: var(--brand-primary-dark);
+}
+
+@media (max-width: 640px) {
+  .topup-payment-method__options {
+    grid-template-columns: 1fr;
+  }
 }
 
 .finance-invoice-card {
@@ -2553,15 +2613,18 @@ body {
   place-items: center;
   z-index: 100;
   padding: 16px;
+  overflow-y: auto;
 }
 
 .modal-panel {
   width: 100%;
   max-width: 740px;
+  max-height: calc(100dvh - 32px);
   padding: 20px;
   display: flex;
   flex-direction: column;
   gap: 14px;
+  overflow: hidden;
 }
 
 .modal-panel__header {
@@ -2579,12 +2642,30 @@ body {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-height: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
+.modal-form__scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-inline-end: 4px;
 }
 
 .modal-form__grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-inline-end: 4px;
 }
 
 .pricing-mode-field {
@@ -2641,6 +2722,7 @@ body {
   display: flex;
   gap: 10px;
   flex-wrap: wrap;
+  flex-shrink: 0;
 }
 
 .confirm-modal-backdrop {

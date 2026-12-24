@@ -5,7 +5,11 @@ param(
   [string]$App,
   [switch]$NoVersionBump,
   # armeabi-v7a = أجهزة 32-bit قديمة؛ arm64-v8a = معظم الهواتف الحديثة
-  [string]$Architectures = "armeabi-v7a,arm64-v8a"
+  # على أجهزة 8GB: مرّر -Architectures arm64-v8a لتفادي نفاد الذاكرة
+  [string]$Architectures = "armeabi-v7a,arm64-v8a",
+  # بناء ABI واحد فقط (موفّر للرام) — يتجاوز Architectures إن وُجد
+  [ValidateSet("", "arm64-v8a", "armeabi-v7a")]
+  [string]$SingleAbi = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -116,6 +120,33 @@ if (-not $env:JAVA_HOME -or -not (Test-Path $env:JAVA_HOME)) {
 }
 $env:EXPO_PUBLIC_API_URL = if ($env:EXPO_PUBLIC_API_URL) { $env:EXPO_PUBLIC_API_URL } else { "https://taxi.qmenussy.com/api" }
 $env:EXPO_NO_METRO_WORKSPACE_ROOT = "1"
+# Metro/Hermes يستهلكان رام كثير أثناء createBundleReleaseJsAndAssets
+if (-not $env:NODE_OPTIONS) {
+  $env:NODE_OPTIONS = "--max-old-space-size=3072"
+}
+$env:GRADLE_OPTS = if ($env:GRADLE_OPTS) { $env:GRADLE_OPTS } else { "-Dorg.gradle.daemon=false" }
+
+# تجنّب امتلاء C: — cache Gradle والـ temp على قرص المشروع (غالباً D:)
+$gradleHome = Join-Path $RepoRoot ".gradle-user"
+$buildTemp = Join-Path $RepoRoot ".build-temp"
+New-Item -ItemType Directory -Force -Path $gradleHome | Out-Null
+New-Item -ItemType Directory -Force -Path $buildTemp | Out-Null
+$env:GRADLE_USER_HOME = $gradleHome
+$env:TEMP = $buildTemp
+$env:TMP = $buildTemp
+Write-Host "==> GRADLE_USER_HOME=$gradleHome" -ForegroundColor DarkGray
+
+if ($SingleAbi) {
+  $Architectures = $SingleAbi
+}
+
+$ramGb = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB, 0)
+$abiCount = ($Architectures -split ",").Count
+if ($ramGb -gt 0 -and $ramGb -le 8 -and $abiCount -gt 1 -and -not $SingleAbi) {
+  Write-Host "==> RAM ${ramGb}GB + ABI مزدوج غالباً يسبب OOM. التحويل تلقائياً إلى arm64-v8a فقط." -ForegroundColor Yellow
+  Write-Host "    (للجهازين: أعد البناء لاحقاً بـ -Architectures armeabi-v7a أو زد الرام)" -ForegroundColor Yellow
+  $Architectures = "arm64-v8a"
+}
 
 Remove-NativeCaches -Root $RepoRoot
 
@@ -126,10 +157,17 @@ try {
   } catch {
     Write-Host "==> Gradle stop skipped, continuing the build." -ForegroundColor Yellow
   }
-  $ramGb = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB, 0)
-  if ($ramGb -gt 0 -and $ramGb -le 8) {
-    Write-Host "==> RAM ${ramGb}GB — Gradle heap is 2G (4G crashes the JVM on this machine). Close extra apps if the build is killed again." -ForegroundColor Yellow
+
+  # بقايا Gradle/Java من بناء فاشل تستهلك الرام
+  Get-Process java -ErrorAction SilentlyContinue | ForEach-Object {
+    Write-Host "==> Stopping leftover Java PID $($_.Id)" -ForegroundColor Yellow
+    Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
   }
+
+  if ($ramGb -gt 0 -and $ramGb -le 8) {
+    Write-Host "==> RAM ${ramGb}GB — Gradle heap 2G, workers=1, ABI=$Architectures. أغلق المتصفح/Android Studio إن أمكن." -ForegroundColor Yellow
+  }
+  Write-Host "==> NODE_OPTIONS=$($env:NODE_OPTIONS)" -ForegroundColor DarkGray
   Write-Host "==> Architectures: $Architectures" -ForegroundColor Cyan
   .\gradlew.bat assembleRelease `
     "-PreactNativeArchitectures=$Architectures" `

@@ -389,14 +389,18 @@ export async function driverNotifyAtCustomer(
 export async function driverMarkCustomerBoarded(
   accessToken: string,
   orderId: string,
-  point?: { lat: number; lng: number; accuracy?: number } | null
+  point?: { lat: number; lng: number; accuracy?: number; speed?: number | null } | null
 ): Promise<DriverOrderRow> {
   const res = await driverFetchWithRefresh(
     `/orders/${encodeURIComponent(orderId)}/board`,
     {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(point ? { lat: point.lat, lng: point.lng, accuracy: point.accuracy } : {})
+      body: JSON.stringify(
+        point
+          ? { lat: point.lat, lng: point.lng, accuracy: point.accuracy, speed: point.speed ?? undefined }
+          : {}
+      )
     },
     accessToken
   );
@@ -445,6 +449,8 @@ export interface DriverOrderRow {
   createdAt: string;
   /** وُقت إبلاغ المنسق بالوصول إلى موقع الزبون. غيابه يعني أن الرقم ما زال مخفيًا. */
   driverAtCustomerNotifiedAt?: string | null;
+  /** وقت النقر على «تم استلام الزبون» */
+  startedAt?: string | null;
   coordinatorName?: string | null;
   driver: null | {
     id: string;
@@ -492,6 +498,8 @@ export interface DriverProfile {
   id: string;
   isBusy: boolean;
   isOnline: boolean;
+  /** false = سحب الزر للاستلام. true = نقر عادي */
+  allowTapAccept?: boolean;
 }
 
 export async function fetchDriverProfile(accessToken: string): Promise<DriverProfile> {
@@ -576,7 +584,7 @@ export async function driverAcceptOrder(accessToken: string, orderId: string): P
 export async function driverCompleteOrder(
   accessToken: string,
   orderId: string,
-  point?: { lat: number; lng: number; accuracy?: number } | null,
+  point?: { lat: number; lng: number; accuracy?: number; speed?: number | null } | null,
   pathMeters?: number,
   pathPoints?: Array<{ lat: number; lng: number; at: number }>
 ): Promise<DriverOrderRow> {
@@ -586,9 +594,9 @@ export async function driverCompleteOrder(
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        ...(point ? { lat: point.lat, lng: point.lng, accuracy: point.accuracy } : {}),
+        ...(point ? { lat: point.lat, lng: point.lng, accuracy: point.accuracy, speed: point.speed ?? undefined } : {}),
         ...(pathMeters != null && Number.isFinite(pathMeters) ? { pathMeters: Math.round(pathMeters) } : {}),
-        ...(pathPoints && pathPoints.length >= 2
+        ...(pathPoints && pathPoints.length >= 1
           ? {
               pathPoints: pathPoints.slice(0, 4_000).map((item) => ({
                 lat: item.lat,

@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { isAppVersionBelowMin } from "./ForceUpdateGate";
 import {
   downloadAndInstallAndroidApk,
+  openAndroidApkInstaller,
   openUnknownSourcesSettings,
   type InAppUpdateProgress
 } from "./inAppUpdate";
@@ -85,6 +86,7 @@ export function OptionalUpdateBanner({
   const [downloadUrl, setDownloadUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<InAppUpdateProgress | null>(null);
+  const [localApkUri, setLocalApkUri] = useState<string | null>(null);
 
   const styles = useThemedStyles((t) => ({
     wrap: {
@@ -244,19 +246,65 @@ export function OptionalUpdateBanner({
   };
 
   const startUpdate = async () => {
-    if (!downloadUrl || busy) return;
+    if (busy) return;
     setBusy(true);
-    setProgress({
-      phase: "downloading",
-      percent: 0,
-      loadedBytes: 0,
-      totalBytes: 0,
-      message: "جارٍ بدء التحميل..."
-    });
     try {
       if (Platform.OS === "android") {
-        await downloadAndInstallAndroidApk(downloadUrl, { onProgress: setProgress });
+        const existing = localApkUri || progress?.localApkUri || null;
+        if (existing) {
+          setProgress({
+            phase: "installing",
+            percent: 100,
+            loadedBytes: 0,
+            totalBytes: 0,
+            message: "جارٍ فتح شاشة التثبيت...",
+            localApkUri: existing
+          });
+          const opened = await openAndroidApkInstaller(existing);
+          if (!opened) {
+            try {
+              await openUnknownSourcesSettings();
+            } catch {
+              /* ignore */
+            }
+            setProgress({
+              phase: "error",
+              percent: 100,
+              loadedBytes: 0,
+              totalBytes: 0,
+              message:
+                "فعّل «السماح» من شاشة الإعدادات التي فُتحت، ثم ارجع واضغط «فتح التثبيت».",
+              localApkUri: existing
+            });
+            return;
+          }
+          setProgress({
+            phase: "done",
+            percent: 100,
+            loadedBytes: 0,
+            totalBytes: 0,
+            message: "اتبع شاشة النظام لإكمال التثبيت",
+            localApkUri: existing
+          });
+          return;
+        }
+        if (!downloadUrl) return;
+        setProgress({
+          phase: "downloading",
+          percent: 0,
+          loadedBytes: 0,
+          totalBytes: 0,
+          message: "جارٍ بدء التحميل..."
+        });
+        const result = await downloadAndInstallAndroidApk(downloadUrl, {
+          onProgress: (p) => {
+            setProgress(p);
+            if (p.localApkUri) setLocalApkUri(p.localApkUri);
+          }
+        });
+        setLocalApkUri(result.localApkUri);
       } else {
+        if (!downloadUrl) return;
         await Linking.openURL(downloadUrl);
         setProgress({
           phase: "done",
@@ -268,17 +316,20 @@ export function OptionalUpdateBanner({
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : "فشل التحديث";
-      setProgress({
+      setProgress((prev) => ({
         phase: "error",
-        percent: 0,
-        loadedBytes: 0,
-        totalBytes: 0,
-        message
-      });
+        percent: prev?.percent ?? 0,
+        loadedBytes: prev?.loadedBytes ?? 0,
+        totalBytes: prev?.totalBytes ?? 0,
+        message,
+        localApkUri: prev?.localApkUri ?? localApkUri
+      }));
     } finally {
       setBusy(false);
     }
   };
+
+  const apkReady = Boolean(localApkUri || progress?.localApkUri);
 
   if (!visible) return null;
 
@@ -303,9 +354,9 @@ export function OptionalUpdateBanner({
               : "نسخة أحدث متاحة. على آيفون يتم فتح رابط التحديث المعتمد.")}
         </Text>
         {progress ? <UpdateProgressBar progress={progress} /> : null}
-        {Platform.OS === "android" && progress?.phase === "error" ? (
+        {Platform.OS === "android" && (progress?.phase === "error" || apkReady || visible) ? (
           <Pressable style={styles.linkBtn} onPress={() => void openUnknownSourcesSettings()}>
-            <Text style={styles.linkText}>فتح إعداد السماح بتثبيت التطبيقات</Text>
+            <Text style={styles.linkText}>السماح بتثبيت التطبيقات (إعداد مطلوب)</Text>
           </Pressable>
         ) : null}
         <View style={styles.actions}>
@@ -317,10 +368,12 @@ export function OptionalUpdateBanner({
             <Text style={styles.primaryText}>
               {busy
                 ? progress?.phase === "installing"
-                  ? "جارٍ التثبيت..."
+                  ? "جارٍ فتح التثبيت..."
                   : `تحميل ${progress?.percent ?? 0}%`
                 : Platform.OS === "android"
-                  ? "تحديث الآن"
+                  ? apkReady
+                    ? "فتح التثبيت"
+                    : "تحديث الآن"
                   : "فتح رابط التحديث"}
             </Text>
           </Pressable>

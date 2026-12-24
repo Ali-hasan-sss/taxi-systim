@@ -1973,7 +1973,10 @@ export const accountingService = {
     return result;
   },
 
-  async listDriverFines(opts: { driverId?: string | null; from?: string | null; to?: string | null }) {
+  async listDriverFines(
+    opts: { driverId?: string | null; from?: string | null; to?: string | null },
+    unbounded = false
+  ) {
     let driver: { id: string; fullName: string; phone: string | null } | null = null;
     if (opts.driverId) {
       const row = await prisma.driver.findUnique({
@@ -2007,7 +2010,7 @@ export const accountingService = {
       prisma.financialTransaction.findMany({
         where: ledgerWhere,
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-        take: 300,
+        ...(unbounded ? {} : { take: 1000 }),
         select: {
           id: true,
           amount: true,
@@ -2075,6 +2078,7 @@ export const accountingService = {
         createdByName: row.createdByUserId ? creatorById.get(row.createdByUserId) ?? null : null,
         driverId: row.driverId,
         driverName: row.driver?.user.fullName ?? "—",
+        driverPhone: row.driver?.user.phone ?? null,
         isPaid: leftoverCovered || row.referenceId != null
       }))
     };
@@ -2413,7 +2417,10 @@ export const accountingService = {
     };
   },
 
-  async listDriverCompensations(opts: { driverId?: string | null; from?: string | null; to?: string | null }) {
+  async listDriverCompensations(
+    opts: { driverId?: string | null; from?: string | null; to?: string | null },
+    unbounded = false
+  ) {
     let driver: { id: string; fullName: string; phone: string | null } | null = null;
     if (opts.driverId) {
       const row = await prisma.driver.findUnique({
@@ -2447,7 +2454,7 @@ export const accountingService = {
       prisma.financialTransaction.findMany({
         where: ledgerWhere,
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-        take: 300,
+        ...(unbounded ? {} : { take: 1000 }),
         select: {
           id: true,
           amount: true,
@@ -2509,6 +2516,7 @@ export const accountingService = {
           createdByName: row.createdByUserId ? creatorById.get(row.createdByUserId) ?? null : null,
           driverId: row.driverId,
           driverName: row.driver?.user.fullName ?? "—",
+          driverPhone: row.driver?.user.phone ?? null,
           source,
           sourceLabel: source === "promo" ? "عرض ترويجي" : "تعويض إداري",
           isUsed,
@@ -3833,7 +3841,13 @@ export const accountingService = {
     return result.setting;
   },
 
-  async recordPrepaidTopup(driverId: string, amount: number, adminUserId: string, notes?: string) {
+  async recordPrepaidTopup(
+    driverId: string,
+    amount: number,
+    adminUserId: string,
+    paymentMethod: "OFFICE" | "SHAM_CASH" | "DEBT",
+    notes?: string
+  ) {
     const mode = await getCommissionPaymentMode();
     if (mode !== "PREPAID") {
       throw new AppError("شحن الرصيد متاح في وضع مسبق الدفع فقط", 400);
@@ -3863,6 +3877,7 @@ export const accountingService = {
           type: FinancialTransactionType.PREPAID_TOPUP,
           amount: new Prisma.Decimal(amount.toFixed(2)),
           notes: notes?.trim() ? `شحن رصيد مسبق: ${notes.trim()}` : "شحن رصيد مسبق",
+          paymentMethod,
           createdByUserId: adminUserId
         }
       });
@@ -4128,7 +4143,12 @@ export const accountingService = {
   },
 
   async listPrepaidTopups(
-    opts: { driverId?: string | null; from?: string | null; to?: string | null },
+    opts: {
+      driverId?: string | null;
+      from?: string | null;
+      to?: string | null;
+      paymentMethod?: "OFFICE" | "SHAM_CASH" | "DEBT" | null;
+    },
     unbounded = false
   ) {
     if (opts.driverId) {
@@ -4141,6 +4161,7 @@ export const accountingService = {
     const where = {
       type: FinancialTransactionType.PREPAID_TOPUP,
       ...(opts.driverId ? { driverId: opts.driverId } : {}),
+      ...(opts.paymentMethod ? { paymentMethod: opts.paymentMethod } : {}),
       ...(range ? { createdAt: { gte: range.from, lt: range.toExclusive } } : {})
     };
     const [rows, aggregate] = await Promise.all([
@@ -4152,6 +4173,7 @@ export const accountingService = {
           id: true,
           amount: true,
           notes: true,
+          paymentMethod: true,
           createdAt: true,
           createdByUserId: true,
           driver: { select: { user: { select: { fullName: true, phone: true } } } }
@@ -4181,6 +4203,8 @@ export const accountingService = {
         id: row.id,
         amount: row.amount.toString(),
         notes: prepaidTopupNote(row.notes),
+        paymentMethod: row.paymentMethod,
+        paymentMethodLabel: prepaidTopupMethodLabel(row.paymentMethod),
         createdAt: row.createdAt.toISOString(),
         createdByName: row.createdByUserId ? creatorById.get(row.createdByUserId) ?? null : null,
         driverName: row.driver.user.fullName?.trim() || "—",
@@ -4189,7 +4213,12 @@ export const accountingService = {
     };
   },
 
-  async buildPrepaidTopupsExportXlsx(opts: { driverId?: string | null; from?: string | null; to?: string | null }) {
+  async buildPrepaidTopupsExportXlsx(opts: {
+    driverId?: string | null;
+    from?: string | null;
+    to?: string | null;
+    paymentMethod?: "OFFICE" | "SHAM_CASH" | "DEBT" | null;
+  }) {
     const data = await this.listPrepaidTopups(opts, true);
     const workbook = new ExcelJS.Workbook();
     workbook.creator = "Taxi Office Admin";
@@ -4203,16 +4232,17 @@ export const accountingService = {
       { header: "السائق", key: "driverName", width: 24 },
       { header: "الهاتف", key: "driverPhone", width: 16 },
       { header: "المبلغ", key: "amount", width: 14 },
+      { header: "طريقة الدفع", key: "paymentMethod", width: 16 },
       { header: "الملاحظة", key: "notes", width: 28 },
       { header: "سجّله", key: "createdByName", width: 22 }
     ];
-    sheet.mergeCells("A1:F1");
+    sheet.mergeCells("A1:G1");
     sheet.getCell("A1").value = "سجل شحن الرصيد المسبق";
     sheet.getCell("A1").font = { bold: true, size: 16 };
-    sheet.mergeCells("A2:F2");
+    sheet.mergeCells("A2:G2");
     sheet.getCell("A2").value =
       data.from && data.to ? `الفترة: ${data.from} إلى ${data.to}` : "الفترة: كل السجل";
-    sheet.mergeCells("A3:F3");
+    sheet.mergeCells("A3:G3");
     sheet.getCell("A3").value = `عدد العمليات ${data.count} · المجموع ${data.totalAmount} ل.س`;
     sheet.getRow(4).values = sheet.columns.map((col) => (typeof col.header === "string" ? col.header : ""));
     sheet.getRow(4).font = { bold: true };
@@ -4222,6 +4252,7 @@ export const accountingService = {
         driverName: row.driverName,
         driverPhone: row.driverPhone ?? "—",
         amount: Number(row.amount),
+        paymentMethod: row.paymentMethodLabel,
         notes: row.notes || "—",
         createdByName: row.createdByName ?? "—"
       });
@@ -4229,8 +4260,105 @@ export const accountingService = {
     const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
     const stamp = todaySyriaYmd().replace(/-/g, "");
     return { filename: `سجل-الشحن-${stamp}.xlsx`, buffer };
+  },
+
+  async buildDriverFinesExportXlsx(opts: { driverId?: string | null; from?: string | null; to?: string | null }) {
+    const data = await this.listDriverFines(opts, true);
+    const workbook = new ExcelJS.Workbook();
+    workbook.creator = "Taxi Office Admin";
+    workbook.created = new Date();
+    workbook.modified = new Date();
+    const sheet = workbook.addWorksheet("سجل الغرامات", {
+      views: [{ rightToLeft: true, state: "frozen", ySplit: 4 }]
+    });
+    sheet.columns = [
+      { header: "التاريخ", key: "createdAt", width: 22 },
+      { header: "السائق", key: "driverName", width: 24 },
+      { header: "الهاتف", key: "driverPhone", width: 16 },
+      { header: "المبلغ", key: "amount", width: 14 },
+      { header: "السبب", key: "reason", width: 28 },
+      { header: "الحالة", key: "status", width: 14 },
+      { header: "سجّله", key: "createdByName", width: 22 }
+    ];
+    sheet.mergeCells("A1:G1");
+    sheet.getCell("A1").value = "سجل الغرامات";
+    sheet.getCell("A1").font = { bold: true, size: 16 };
+    sheet.mergeCells("A2:G2");
+    sheet.getCell("A2").value =
+      data.from && data.to ? `الفترة: ${data.from} إلى ${data.to}` : "الفترة: كل السجل";
+    sheet.mergeCells("A3:G3");
+    sheet.getCell("A3").value = `عدد الغرامات ${data.count} · المجموع ${data.totalAmount} ل.س`;
+    sheet.getRow(4).values = sheet.columns.map((col) => (typeof col.header === "string" ? col.header : ""));
+    sheet.getRow(4).font = { bold: true };
+    for (const row of data.rows) {
+      sheet.addRow({
+        createdAt: new Date(row.createdAt).toLocaleString("ar-SY", { timeZone: "Asia/Damascus" }),
+        driverName: row.driverName,
+        driverPhone: row.driverPhone ?? "—",
+        amount: Number(row.amount),
+        reason: row.reason || "—",
+        status: row.isPaid ? "مسدد" : "غير مسدد",
+        createdByName: row.createdByName ?? "—"
+      });
+    }
+    const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
+    const stamp = todaySyriaYmd().replace(/-/g, "");
+    return { filename: `سجل-الغرامات-${stamp}.xlsx`, buffer };
+  },
+
+  async buildDriverCompensationsExportXlsx(opts: { driverId?: string | null; from?: string | null; to?: string | null }) {
+    const data = await this.listDriverCompensations(opts, true);
+    const workbook = new ExcelJS.Workbook();
+    workbook.creator = "Taxi Office Admin";
+    workbook.created = new Date();
+    workbook.modified = new Date();
+    const sheet = workbook.addWorksheet("سجل التعويضات", {
+      views: [{ rightToLeft: true, state: "frozen", ySplit: 4 }]
+    });
+    sheet.columns = [
+      { header: "التاريخ", key: "createdAt", width: 22 },
+      { header: "السائق", key: "driverName", width: 24 },
+      { header: "الهاتف", key: "driverPhone", width: 16 },
+      { header: "المبلغ", key: "amount", width: 14 },
+      { header: "السبب", key: "reason", width: 28 },
+      { header: "الحالة", key: "status", width: 18 },
+      { header: "المصدر", key: "source", width: 16 },
+      { header: "سجّله", key: "createdByName", width: 22 }
+    ];
+    sheet.mergeCells("A1:H1");
+    sheet.getCell("A1").value = "سجل التعويضات";
+    sheet.getCell("A1").font = { bold: true, size: 16 };
+    sheet.mergeCells("A2:H2");
+    sheet.getCell("A2").value =
+      data.from && data.to ? `الفترة: ${data.from} إلى ${data.to}` : "الفترة: كل السجل";
+    sheet.mergeCells("A3:H3");
+    sheet.getCell("A3").value = `عدد التعويضات ${data.count} · المجموع ${data.totalAmount} ل.س`;
+    sheet.getRow(4).values = sheet.columns.map((col) => (typeof col.header === "string" ? col.header : ""));
+    sheet.getRow(4).font = { bold: true };
+    for (const row of data.rows) {
+      sheet.addRow({
+        createdAt: new Date(row.createdAt).toLocaleString("ar-SY", { timeZone: "Asia/Damascus" }),
+        driverName: row.driverName,
+        driverPhone: row.driverPhone ?? "—",
+        amount: Number(row.amount),
+        reason: row.reason || "—",
+        status: row.statusLabel ?? (row.isUsed ? "مستخدم" : "غير مستخدم"),
+        source: row.sourceLabel ?? "—",
+        createdByName: row.createdByName ?? "—"
+      });
+    }
+    const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
+    const stamp = todaySyriaYmd().replace(/-/g, "");
+    return { filename: `سجل-التعويضات-${stamp}.xlsx`, buffer };
   }
 };
+
+function prepaidTopupMethodLabel(method: "OFFICE" | "SHAM_CASH" | "DEBT" | null | undefined): string {
+  if (method === "OFFICE") return "بالمكتب";
+  if (method === "SHAM_CASH") return "شام كاش";
+  if (method === "DEBT") return "دين";
+  return "—";
+}
 
 function prepaidTopupNote(notes: string | null | undefined): string {
   const trimmed = notes?.trim() ?? "";

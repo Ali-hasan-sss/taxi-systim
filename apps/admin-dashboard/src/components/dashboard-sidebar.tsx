@@ -11,6 +11,7 @@ import {
   DashboardEmployeesIcon,
   DashboardFinanceIcon,
   DashboardHomeIcon,
+  DashboardLogsIcon,
   DashboardOrdersListIcon,
   DashboardOrdersRoomIcon,
   DashboardPromotionsIcon,
@@ -38,6 +39,7 @@ const navItems: NavItem[] = [
   { href: "/employees", label: "الموظفون", mobileLabel: "الموظفون", icon: DashboardEmployeesIcon },
   { href: "/drivers-distribution", label: "توزع السائقين", mobileLabel: "السائقون", icon: DashboardDriversIcon },
   { href: "/finance", label: "المالية", mobileLabel: "المالية", icon: DashboardFinanceIcon },
+  { href: "/finance/logs", label: "السجلات", mobileLabel: "السجلات", icon: DashboardLogsIcon, nested: true },
   { href: "/debts-dues", label: "الديون والمستحقات", mobileLabel: "الديون", icon: DashboardDebtsIcon },
   { href: "/settings", label: "الإعدادات", mobileLabel: "الإعدادات", icon: DashboardSettingsIcon }
 ];
@@ -49,6 +51,9 @@ function isNavActive(pathname: string, href: string): boolean {
   }
   if (href === "/orders-room") {
     return pathname === "/orders-room" || pathname.startsWith("/orders-room/");
+  }
+  if (href === "/finance") {
+    return pathname === "/finance";
   }
   return pathname === href || pathname.startsWith(`${href}/`);
 }

@@ -32,6 +32,12 @@ export const listDriverFinesQueryDto = z.object({
   to: ymdField.optional()
 });
 
+export const prepaidTopupMethodDto = z.enum(["OFFICE", "SHAM_CASH", "DEBT"]);
+
+export const listPrepaidTopupsQueryDto = listDriverFinesQueryDto.extend({
+  paymentMethod: prepaidTopupMethodDto.optional()
+});
+
 export const listDriverCompensationsQueryDto = listDriverFinesQueryDto;
 
 export const financeReportQueryDto = z.object({
@@ -76,6 +82,7 @@ export const settleDriverBalanceDto = z.object({
 export const prepaidTopupDto = z.object({
   driverId: z.string().cuid(),
   amount: z.number().positive().max(99_999_999.99),
+  paymentMethod: prepaidTopupMethodDto,
   notes: z.string().max(1000).optional()
 });
 

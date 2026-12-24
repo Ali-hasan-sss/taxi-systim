@@ -3,7 +3,7 @@ import * as Location from "expo-location";
 /** نرفض ما هو أضعف من هذا حتى لا يحل موقع الشبكة أو الـ VPN مكان GPS. */
 export const GPS_MAX_ACCURACY_METERS = 150;
 
-export type GpsFix = { lat: number; lng: number; accuracy: number };
+export type GpsFix = { lat: number; lng: number; accuracy: number; speed: number | null };
 
 export function gpsFixFromLocation(loc: Location.LocationObject): GpsFix | null {
   if (loc.mocked) return null;
@@ -14,10 +14,14 @@ export function gpsFixFromLocation(loc: Location.LocationObject): GpsFix | null 
   if (accuracy != null && Number.isFinite(accuracy) && (accuracy <= 0 || accuracy > GPS_MAX_ACCURACY_METERS)) {
     return null;
   }
+  const rawSpeed = loc.coords.speed;
+  const speed =
+    rawSpeed != null && Number.isFinite(rawSpeed) && rawSpeed >= 0 ? rawSpeed : null;
   return {
     lat,
     lng,
-    accuracy: accuracy != null && Number.isFinite(accuracy) && accuracy > 0 ? accuracy : 1
+    accuracy: accuracy != null && Number.isFinite(accuracy) && accuracy > 0 ? accuracy : 1,
+    speed
   };
 }
 

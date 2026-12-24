@@ -15,6 +15,7 @@ const titles: Record<string, { title: string; subtitle?: string }> = {
   "/employees": { title: "الموظفون", subtitle: "إدارة المستخدمين والأدوار" },
   "/drivers-distribution": { title: "توزع السائقين", subtitle: "خريطة مباشرة لمواقع السائقين وإجراءات سريعة" },
   "/finance": { title: "المالية", subtitle: "تحصيل العمولات وأرصدة السائقين" },
+  "/finance/logs": { title: "السجلات", subtitle: "سجل الشحن والتعويضات والغرامات" },
   "/debts-dues": { title: "الديون والمستحقات", subtitle: "ديون السائقين والمستحقات لهم مع التسديد والتقبيض" },
   "/settings": { title: "الإعدادات", subtitle: "حساب الأدمن والعمولة وكلمة المرور" }
 };
@@ -42,6 +43,8 @@ export const DashboardShell = ({ children }: { children: React.ReactNode }) => {
       ? titles["/employees"]
       : pathname.startsWith("/drivers-distribution")
         ? titles["/drivers-distribution"]
+      : pathname.startsWith("/finance/logs")
+        ? titles["/finance/logs"]
       : pathname.startsWith("/finance")
         ? titles["/finance"]
       : pathname.startsWith("/debts-dues")

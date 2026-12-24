@@ -263,7 +263,7 @@ export function DriverSocketProvider({ children }: { children: ReactNode }) {
 
     const emitLoc = (fix: GpsFix, at = Date.now()) => {
       const orderId = useDriverStore.getState().telegramTripOrderId;
-      if (orderId) void noteTripMovement(orderId, fix.lat, fix.lng, at);
+      if (orderId) void noteTripMovement(orderId, fix.lat, fix.lng, at, { accuracy: fix.accuracy, speed: fix.speed });
 
       if (!myDriverId || !socket) return;
       if (!isOnlineRef.current) return;
@@ -275,7 +275,8 @@ export function DriverSocketProvider({ children }: { children: ReactNode }) {
         driverId: myDriverId,
         lat: fix.lat,
         lng: fix.lng,
-        accuracy: fix.accuracy
+        accuracy: fix.accuracy,
+        speed: fix.speed
       });
     };
 
@@ -307,9 +308,9 @@ export function DriverSocketProvider({ children }: { children: ReactNode }) {
       sub = await Location.watchPositionAsync(
         {
           accuracy: Location.Accuracy.BestForNavigation,
-          // أثناء الرحلة نلتقط تحركات أدق ثم نُصفّي محليًا كل ~10م
-          distanceInterval: tripTracking ? 5 : 8,
-          timeInterval: 2_000
+          // أثناء الرحلة عينات كل ثانية؛ التصفية المحلية تسقط الوقوف والاهتزاز
+          distanceInterval: tripTracking ? 0 : 8,
+          timeInterval: tripTracking ? 1_000 : 2_000
         },
         (loc) => {
           const fix = gpsFixFromLocation(loc);

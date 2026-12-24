@@ -13,7 +13,9 @@ const driverProfileDto = z
     /** رقم لوحة السيارة */
     plateNumber: z.string().max(40).optional().nullable(),
     /** null = استخدام الحد العام من إعدادات المنصة */
-    commissionDebtLimit: z.number().nonnegative().max(99_999_999.99).nullable().optional()
+    commissionDebtLimit: z.number().nonnegative().max(99_999_999.99).nullable().optional(),
+    /** false = سحب للاستلام. true = السماح بالنقر */
+    allowTapAccept: z.boolean().optional()
   })
   .optional();
 

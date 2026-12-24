@@ -771,7 +771,7 @@ export const initSocket = (io: Server) => {
 
     socket.on(
       "driver:location",
-      async (payload: { driverId: string; lat: number; lng: number; accuracy?: number; mocked?: boolean }) => {
+      async (payload: { driverId: string; lat: number; lng: number; accuracy?: number; speed?: number | null; mocked?: boolean }) => {
       if (await rejectOutdatedSocket(socket, "driver")) return;
       if (
         typeof payload?.driverId !== "string" ||
@@ -782,6 +782,7 @@ export const initSocket = (io: Server) => {
         return;
       }
       const accuracy = typeof payload.accuracy === "number" ? payload.accuracy : null;
+      const speed = typeof payload.speed === "number" ? payload.speed : null;
       if (payload.mocked === true || !isUsableGps(payload.lat, payload.lng, accuracy)) {
         return;
       }
@@ -790,7 +791,7 @@ export const initSocket = (io: Server) => {
       if (previous && now - previous.at < 90_000 && isTeleport(previous, { lat: payload.lat, lng: payload.lng, at: now })) {
         return;
       }
-      void recordTelegramTripPoint(payload.driverId, payload.lat, payload.lng, { accuracy }).catch((error) => {
+      void recordTelegramTripPoint(payload.driverId, payload.lat, payload.lng, { accuracy, speed }).catch((error) => {
         console.error("[telegram] trip point", error);
       });
       if (!shouldAcceptDriverLocationUpdate(payload.driverId)) {

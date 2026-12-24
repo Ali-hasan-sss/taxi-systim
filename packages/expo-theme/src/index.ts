@@ -12,12 +12,15 @@ export { SystemChrome } from "./SystemChrome";
 export { NetworkOfflineBanner } from "./NetworkOfflineBanner";
 export { ForceUpdateGate } from "./ForceUpdateGate";
 export { OptionalUpdateBanner } from "./OptionalUpdateBanner";
+export { ManualUpdateModal } from "./ManualUpdateModal";
 export {
   downloadAndInstallAndroidApk,
+  openAndroidApkInstaller,
   openUnknownSourcesSettings,
   formatUpdateBytes,
   type InAppUpdateProgress,
-  type InAppUpdatePhase
+  type InAppUpdatePhase,
+  type InAppUpdateResult
 } from "./inAppUpdate";
 export { UpdateProgressBar } from "./UpdateProgressBar";
 export { SkeletonBone, SkeletonGroup, themedRefreshProps } from "./Skeleton";

@@ -3,11 +3,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ConfirmModal } from "../../../components/confirm-modal";
-import { DriverCompensationsModal } from "../../../components/driver-compensations-modal";
 import { DriverDeductionsModal } from "../../../components/driver-deductions-modal";
-import { DriverFinesModal } from "../../../components/driver-fines-modal";
 import { DriverSettlementInvoiceModal } from "../../../components/driver-settlement-invoice-modal";
-import { api, type DriverBalanceRow, type DriverSettlementInvoice, type Employee, type FinanceOrderRow, type FinancePaymentStatus, type FinanceOrderStatus, type PrepaidTopupLedger } from "../../../lib/api";
+import { TopupPaymentMethodField } from "../../../components/topup-payment-method-field";
+import { api, type DriverBalanceRow, type DriverSettlementInvoice, type Employee, type FinanceOrderRow, type FinancePaymentStatus, type FinanceOrderStatus, type PrepaidTopupMethod } from "../../../lib/api";
 import { remainingBalanceCopy } from "../../../lib/remaining-balance";
 
 const REPORT_PAGE_SIZE = 25;
@@ -113,7 +112,6 @@ export default function FinancePage() {
   const fineDriverDropdownRef = useRef<HTMLDivElement | null>(null);
   const debtDriverDropdownRef = useRef<HTMLDivElement | null>(null);
   const topupDriverDropdownRef = useRef<HTMLDivElement | null>(null);
-  const topupLedgerDriverRef = useRef<HTMLDivElement | null>(null);
   const deductionDriverDropdownRef = useRef<HTMLDivElement | null>(null);
   const exportDriverDropdownRef = useRef<HTMLDivElement | null>(null);
   const [loading, setLoading] = useState(true);
@@ -167,8 +165,6 @@ export default function FinancePage() {
   const [fineDriverDropdownOpen, setFineDriverDropdownOpen] = useState(false);
   const [fineAmount, setFineAmount] = useState("");
   const [fineNotes, setFineNotes] = useState("");
-  const [finesLedgerOpen, setFinesLedgerOpen] = useState(false);
-  const [finesLedgerGlobal, setFinesLedgerGlobal] = useState(false);
   const [deductionModalOpen, setDeductionModalOpen] = useState(false);
   const [recordingDeduction, setRecordingDeduction] = useState(false);
   const [deductionDriverId, setDeductionDriverId] = useState("");
@@ -191,25 +187,13 @@ export default function FinancePage() {
   const [topupDriverDropdownOpen, setTopupDriverDropdownOpen] = useState(false);
   const [topupAmount, setTopupAmount] = useState("");
   const [topupNotes, setTopupNotes] = useState("");
-  const [compensationsLedgerOpen, setCompensationsLedgerOpen] = useState(false);
-  const [compensationsLedgerGlobal, setCompensationsLedgerGlobal] = useState(false);
+  const [topupPaymentMethod, setTopupPaymentMethod] = useState<PrepaidTopupMethod | "">("");
   const [balances, setBalances] = useState<DriverBalanceRow[]>([]);
   const [paymentMode, setPaymentMode] = useState<"POSTPAID" | "PREPAID">("POSTPAID");
   const [loadingBalances, setLoadingBalances] = useState(true);
   const [balanceSearch, setBalanceSearch] = useState("");
   const [settlingDriverId, setSettlingDriverId] = useState<string | null>(null);
   const [showReport, setShowReport] = useState(false);
-  const [financeTab, setFinanceTab] = useState<"collection" | "topups">("collection");
-  const [topupLedger, setTopupLedger] = useState<PrepaidTopupLedger | null>(null);
-  const [topupLedgerLoading, setTopupLedgerLoading] = useState(false);
-  const [topupLedgerExporting, setTopupLedgerExporting] = useState(false);
-  const [topupLedgerDriverId, setTopupLedgerDriverId] = useState("");
-  const [topupLedgerDriverSearch, setTopupLedgerDriverSearch] = useState("");
-  const [topupLedgerDriverOpen, setTopupLedgerDriverOpen] = useState(false);
-  const [topupLedgerFrom, setTopupLedgerFrom] = useState("");
-  const [topupLedgerTo, setTopupLedgerTo] = useState("");
-  const [topupLedgerQuery, setTopupLedgerQuery] = useState({ driverId: "", from: "", to: "" });
-  const [topupLedgerNonce, setTopupLedgerNonce] = useState(0);
   const [settlementInvoice, setSettlementInvoice] = useState<DriverSettlementInvoice | null>(null);
   const [pendingPayment, setPendingPayment] = useState<PendingCommissionPayment | null>(null);
 
@@ -395,17 +379,6 @@ export default function FinancePage() {
   }, [debtDriverDropdownOpen]);
 
   useEffect(() => {
-    if (!topupLedgerDriverOpen) return;
-    const onPointerDown = (event: MouseEvent) => {
-      if (!topupLedgerDriverRef.current?.contains(event.target as Node)) {
-        setTopupLedgerDriverOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", onPointerDown);
-    return () => document.removeEventListener("mousedown", onPointerDown);
-  }, [topupLedgerDriverOpen]);
-
-  useEffect(() => {
     if (!topupDriverDropdownOpen) return;
     const onPointerDown = (event: MouseEvent) => {
       if (!topupDriverDropdownRef.current?.contains(event.target as Node)) {
@@ -415,34 +388,6 @@ export default function FinancePage() {
     document.addEventListener("mousedown", onPointerDown);
     return () => document.removeEventListener("mousedown", onPointerDown);
   }, [topupDriverDropdownOpen]);
-
-  const loadPrepaidTopups = useCallback(async () => {
-    if (!token) return;
-    setTopupLedgerLoading(true);
-    setError(null);
-    try {
-      const data = await api.listPrepaidTopups(token, {
-        driverId: topupLedgerQuery.driverId || undefined,
-        from: topupLedgerQuery.from || undefined,
-        to: topupLedgerQuery.to || undefined
-      });
-      setTopupLedger(data);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "تعذر تحميل سجل الشحن";
-      if (message === "SESSION_EXPIRED") {
-        handleSessionExpired();
-        return;
-      }
-      setError(message);
-    } finally {
-      setTopupLedgerLoading(false);
-    }
-  }, [token, topupLedgerQuery, handleSessionExpired]);
-
-  useEffect(() => {
-    if (financeTab !== "topups") return;
-    void loadPrepaidTopups();
-  }, [financeTab, loadPrepaidTopups, topupLedgerNonce]);
 
   useEffect(() => {
     if (!showReport) return;
@@ -480,16 +425,6 @@ export default function FinancePage() {
     () => drivers.filter((item) => item.role === "DRIVER" && item.driver?.id),
     [drivers]
   );
-
-  const topupLedgerDriverOptions = useMemo(() => {
-    const q = topupLedgerDriverSearch.trim().toLowerCase();
-    if (!q) return driverOptions;
-    return driverOptions.filter((item) => {
-      const fullName = item.fullName.toLowerCase();
-      const phone = (item.phone ?? "").toLowerCase();
-      return fullName.includes(q) || phone.includes(q);
-    });
-  }, [driverOptions, topupLedgerDriverSearch]);
 
   const filteredDriverOptions = useMemo(() => {
     const q = driverSearch.trim().toLowerCase();
@@ -1046,6 +981,7 @@ export default function FinancePage() {
     setTopupDriverDropdownOpen(false);
     setTopupAmount("");
     setTopupNotes("");
+    setTopupPaymentMethod("");
     setTopupModalOpen(true);
     setError(null);
     setNotice(null);
@@ -1072,6 +1008,10 @@ export default function FinancePage() {
       setError("أدخل قيمة شحن صحيحة أكبر من صفر.");
       return;
     }
+    if (!topupPaymentMethod) {
+      setError("اختر طريقة الدفع.");
+      return;
+    }
 
     setRecordingTopup(true);
     setError(null);
@@ -1080,6 +1020,7 @@ export default function FinancePage() {
       const result = await api.prepaidTopup(token, {
         driverId: topupDriverId,
         amount,
+        paymentMethod: topupPaymentMethod,
         notes: topupNotes.trim() || undefined
       });
       setTopupModalOpen(false);
@@ -1093,7 +1034,6 @@ export default function FinancePage() {
       );
       await loadBalances();
       if (showReport) await loadReport();
-      setTopupLedgerNonce((value) => value + 1);
     } catch (err) {
       const message = err instanceof Error ? err.message : "تعذر شحن الرصيد";
       if (message === "SESSION_EXPIRED") {
@@ -1186,7 +1126,7 @@ export default function FinancePage() {
   };
 
   return (
-    <div className={`dashboard-page finance-page${showReport ? " finance-page--report-open" : ""}${financeTab === "topups" ? " finance-page--topups" : ""}`}>
+    <div className={`dashboard-page finance-page${showReport ? " finance-page--report-open" : ""}`}>
       <section className="card finance-toolbar">
         <div>
           <h2 className="finance-toolbar__title">تحصيل العمولات</h2>
@@ -1196,20 +1136,6 @@ export default function FinancePage() {
         </div>
 
         <div className="finance-export-actions">
-          <button
-            type="button"
-            className={financeTab === "collection" ? "btn btn-primary" : "btn btn-ghost"}
-            onClick={() => setFinanceTab("collection")}
-          >
-            التحصيل
-          </button>
-          <button
-            type="button"
-            className={financeTab === "topups" ? "btn btn-primary" : "btn btn-ghost"}
-            onClick={() => setFinanceTab("topups")}
-          >
-            سجل الشحن
-          </button>
           {paymentMode === "PREPAID" ? (
             <button type="button" className="btn btn-ghost" onClick={() => openTopupModal()}>
               شحن رصيد
@@ -1226,26 +1152,6 @@ export default function FinancePage() {
           </button>
           <button type="button" className="btn btn-ghost" onClick={openCompensationModal}>
             إضافة تعويض
-          </button>
-          <button
-            type="button"
-            className="btn btn-ghost"
-            onClick={() => {
-              setFinesLedgerGlobal(true);
-              setFinesLedgerOpen(true);
-            }}
-          >
-            سجل الغرامات
-          </button>
-          <button
-            type="button"
-            className="btn btn-ghost"
-            onClick={() => {
-              setCompensationsLedgerGlobal(true);
-              setCompensationsLedgerOpen(true);
-            }}
-          >
-            سجل التعويضات
           </button>
           <button type="button" className="btn btn-ghost" onClick={() => openExportModal("general")}>
             تصدير Excel عام
@@ -1266,195 +1172,6 @@ export default function FinancePage() {
       {error ? <p className="form-error">{error}</p> : null}
       {notice ? <p className="settings-notice">{notice}</p> : null}
 
-      {financeTab === "topups" ? (
-        <section className="card employees-table-card finance-table-card finance-topup-card">
-          <div className="employees-table-head">
-            <h3 className="employees-table-head__title">سجل شحن الرصيد المسبق</h3>
-            <p className="finance-period-label">
-              {topupLedger
-                ? `${topupLedger.count} عملية · المجموع ${formatMoney(topupLedger.totalAmount)} ل.س${
-                    topupLedger.count > topupLedger.rows.length
-                      ? ` · الجدول يعرض آخر ${topupLedger.rows.length}، والتصدير يشمل الكل`
-                      : ""
-                  }`
-                : "عمليات شحن رصيد السائقين في وضع مسبق الدفع"}
-            </p>
-          </div>
-          <form
-            className="finance-presets finance-topup-filters"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (topupLedgerFrom && !isValidYmd(topupLedgerFrom)) {
-                setError("صيغة تاريخ البداية يجب أن تكون YYYY-MM-DD.");
-                return;
-              }
-              if (topupLedgerTo && !isValidYmd(topupLedgerTo)) {
-                setError("صيغة تاريخ النهاية يجب أن تكون YYYY-MM-DD.");
-                return;
-              }
-              if (topupLedgerFrom && topupLedgerTo && topupLedgerFrom > topupLedgerTo) {
-                setError("تاريخ بداية السجل يجب أن يكون قبل أو يساوي تاريخ النهاية.");
-                return;
-              }
-              setError(null);
-              setTopupLedgerQuery({
-                driverId: topupLedgerDriverId,
-                from: topupLedgerFrom,
-                to: topupLedgerTo
-              });
-            }}
-          >
-            <label className="finance-export-modal__field">
-              <span>من</span>
-              <input
-                className="input-styled"
-                type="date"
-                value={topupLedgerFrom}
-                onChange={(event) => setTopupLedgerFrom(event.target.value)}
-              />
-            </label>
-            <label className="finance-export-modal__field">
-              <span>إلى</span>
-              <input
-                className="input-styled"
-                type="date"
-                value={topupLedgerTo}
-                onChange={(event) => setTopupLedgerTo(event.target.value)}
-              />
-            </label>
-            <div className="finance-export-modal__field finance-topup-search" ref={topupLedgerDriverRef}>
-              <span>بحث عن سائق</span>
-              <input
-                className="input-styled"
-                value={topupLedgerDriverSearch}
-                placeholder="الاسم أو الهاتف"
-                onFocus={() => setTopupLedgerDriverOpen(true)}
-                onChange={(event) => {
-                  const value = event.target.value;
-                  setTopupLedgerDriverSearch(value);
-                  setTopupLedgerDriverOpen(true);
-                  if (!value.trim() && topupLedgerDriverId) {
-                    setTopupLedgerDriverId("");
-                    setTopupLedgerQuery((current) => ({ ...current, driverId: "" }));
-                  }
-                }}
-              />
-              {topupLedgerDriverOpen ? (
-                <div className="card finance-driver-dropdown__menu">
-                  <div className="finance-driver-dropdown__options">
-                    <button
-                      type="button"
-                      className={`finance-driver-dropdown__option${topupLedgerDriverId ? "" : " finance-driver-dropdown__option--active"}`}
-                      onClick={() => {
-                        setTopupLedgerDriverId("");
-                        setTopupLedgerDriverSearch("");
-                        setTopupLedgerDriverOpen(false);
-                        setTopupLedgerQuery((current) => ({ ...current, driverId: "" }));
-                      }}
-                    >
-                      <span>كل السائقين</span>
-                    </button>
-                    {topupLedgerDriverOptions.map((driver) => (
-                      <button
-                        key={driver.driver?.id}
-                        type="button"
-                        className={`finance-driver-dropdown__option${
-                          topupLedgerDriverId === (driver.driver?.id ?? "") ? " finance-driver-dropdown__option--active" : ""
-                        }`}
-                        onClick={() => {
-                          const id = driver.driver?.id ?? "";
-                          setTopupLedgerDriverId(id);
-                          setTopupLedgerDriverSearch(driver.fullName);
-                          setTopupLedgerDriverOpen(false);
-                          setTopupLedgerQuery((current) => ({ ...current, driverId: id }));
-                        }}
-                      >
-                        <span>{driver.fullName}</span>
-                        <small>{driver.phone ?? "—"}</small>
-                      </button>
-                    ))}
-                    {topupLedgerDriverOptions.length === 0 ? (
-                      <div className="finance-driver-dropdown__empty">لا يوجد سائق يطابق البحث.</div>
-                    ) : null}
-                  </div>
-                </div>
-              ) : null}
-            </div>
-            <button type="submit" className="btn btn-ghost" disabled={topupLedgerLoading}>
-              عرض
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={topupLedgerExporting || topupLedgerLoading}
-              onClick={() => {
-                if (!token) {
-                  handleSessionExpired();
-                  return;
-                }
-                setTopupLedgerExporting(true);
-                setError(null);
-                void api
-                  .downloadPrepaidTopupsExport(token, {
-                    driverId: topupLedgerQuery.driverId || undefined,
-                    from: topupLedgerQuery.from || undefined,
-                    to: topupLedgerQuery.to || undefined
-                  })
-                  .then((file) => {
-                    downloadBlobFile(file.blob, file.filename);
-                    setNotice("تم تصدير سجل الشحن بصيغة Excel.");
-                  })
-                  .catch((err: unknown) => {
-                    const message = err instanceof Error ? err.message : "تعذر تصدير سجل الشحن";
-                    if (message === "SESSION_EXPIRED") handleSessionExpired();
-                    else setError(message);
-                  })
-                  .finally(() => setTopupLedgerExporting(false));
-              }}
-            >
-              {topupLedgerExporting ? "جارٍ تجهيز الملف..." : "تصدير Excel"}
-            </button>
-          </form>
-          {topupLedgerLoading ? (
-            <p className="loading-row">
-              <span className="spinner" aria-hidden />
-              جاري تحميل سجل الشحن...
-            </p>
-          ) : !topupLedger || topupLedger.rows.length === 0 ? (
-            <p className="finance-empty">لا توجد عمليات شحن ضمن هذه التصفية.</p>
-          ) : (
-            <div className="table-scroll finance-topup-scroll">
-              <table className="data-table finance-topup-table">
-                <thead>
-                  <tr>
-                    <th>التاريخ</th>
-                    <th>السائق</th>
-                    <th>الهاتف</th>
-                    <th>المبلغ</th>
-                    <th>الملاحظة</th>
-                    <th>سجّله</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {topupLedger.rows.map((row) => (
-                    <tr key={row.id}>
-                      <td>{formatDateTime(row.createdAt)}</td>
-                      <td>{row.driverName}</td>
-                      <td>{row.driverPhone ?? "—"}</td>
-                      <td>{formatMoney(row.amount)}</td>
-                      <td>{row.notes || "—"}</td>
-                      <td>{row.createdByName ?? "—"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
-      ) : null}
-
-      {financeTab === "collection" ? (
-      <>
       <section className="card employees-table-card finance-table-card">
         <div className="employees-table-head">
           <h3 className="employees-table-head__title">أرصدة السائقين</h3>
@@ -1668,32 +1385,14 @@ export default function FinancePage() {
         </article>
         {filters.driverId ? (
           <>
-          <button
-            type="button"
-            className="card finance-summary-card finance-summary-card--clickable"
-            onClick={() => {
-              setCompensationsLedgerGlobal(false);
-              setCompensationsLedgerOpen(true);
-            }}
-            aria-label="عرض سجل التعويضات"
-          >
+          <article className="card finance-summary-card">
             <p className="finance-summary-card__label">مجموع التعويضات</p>
             <h3 className="finance-summary-card__value">{formatMoney(summary.compensationAmount)}</h3>
-            <p className="finance-summary-card__hint">اضغط لعرض السجل والحالة</p>
-          </button>
-          <button
-            type="button"
-            className="card finance-summary-card finance-summary-card--clickable"
-            onClick={() => {
-              setFinesLedgerGlobal(false);
-              setFinesLedgerOpen(true);
-            }}
-            aria-label="عرض سجل الغرامات"
-          >
+          </article>
+          <article className="card finance-summary-card">
             <p className="finance-summary-card__label">مجموع الغرامات</p>
             <h3 className="finance-summary-card__value">{formatMoney(summary.fineAmount)}</h3>
-            <p className="finance-summary-card__hint">اضغط لعرض السجل</p>
-          </button>
+          </article>
           <button
             type="button"
             className="card finance-summary-card finance-summary-card--clickable"
@@ -1816,8 +1515,6 @@ export default function FinancePage() {
         )}
       </section>
         </div>
-      ) : null}
-      </>
       ) : null}
 
       {compensationModalOpen ? (
@@ -2297,6 +1994,14 @@ export default function FinancePage() {
                 />
               </label>
 
+              <div className="finance-export-modal__field finance-export-modal__field--full">
+                <TopupPaymentMethodField
+                  name="finance-topup-payment-method"
+                  value={topupPaymentMethod}
+                  onChange={setTopupPaymentMethod}
+                />
+              </div>
+
               <label className="finance-export-modal__field finance-export-modal__field--full">
                 <span>ملاحظة (اختياري)</span>
                 <input
@@ -2425,22 +2130,6 @@ export default function FinancePage() {
         </div>
       ) : null}
 
-      {finesLedgerOpen && token && (finesLedgerGlobal || filters.driverId) ? (
-        <DriverFinesModal
-          open={finesLedgerOpen}
-          token={token}
-          driverId={finesLedgerGlobal ? undefined : filters.driverId}
-          from={finesLedgerGlobal ? undefined : filters.from}
-          to={finesLedgerGlobal ? undefined : filters.to}
-          onClose={() => {
-            setFinesLedgerOpen(false);
-            setFinesLedgerGlobal(false);
-          }}
-          onSessionExpired={handleSessionExpired}
-          onSettled={() => void loadReport()}
-        />
-      ) : null}
-
       {deductionsLedgerOpen && token && filters.driverId ? (
         <DriverDeductionsModal
           open={deductionsLedgerOpen}
@@ -2449,21 +2138,6 @@ export default function FinancePage() {
           from={filters.from}
           to={filters.to}
           onClose={() => setDeductionsLedgerOpen(false)}
-          onSessionExpired={handleSessionExpired}
-        />
-      ) : null}
-
-      {compensationsLedgerOpen && token && (compensationsLedgerGlobal || filters.driverId) ? (
-        <DriverCompensationsModal
-          open={compensationsLedgerOpen}
-          token={token}
-          driverId={compensationsLedgerGlobal ? undefined : filters.driverId}
-          from={compensationsLedgerGlobal ? undefined : filters.from}
-          to={compensationsLedgerGlobal ? undefined : filters.to}
-          onClose={() => {
-            setCompensationsLedgerOpen(false);
-            setCompensationsLedgerGlobal(false);
-          }}
           onSessionExpired={handleSessionExpired}
         />
       ) : null}

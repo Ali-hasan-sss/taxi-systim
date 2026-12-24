@@ -1,5 +1,6 @@
 import { AppBrandMark, useBranding } from "@taxi/expo-branding";
-import { ThemeToggleRow, useTheme, useThemedStyles } from "@taxi/expo-theme";
+import { resolveExpoApiBase } from "@taxi/expo-api-base";
+import { ManualUpdateModal, ThemeToggleRow, useTheme, useThemedStyles } from "@taxi/expo-theme";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import * as Application from "expo-application";
 import Constants from "expo-constants";
@@ -31,6 +32,7 @@ export function CoordinatorAppHeader() {
   const avatarAnchorRef = useRef<View>(null);
   const [userMenuAnchor, setUserMenuAnchor] = useState<{ top: number; left: number; width: number } | null>(null);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [name, setName] = useState("");
   const [phoneDisplay, setPhoneDisplay] = useState("");
 
@@ -293,6 +295,19 @@ export function CoordinatorAppHeader() {
                     <Ionicons name="bar-chart-outline" size={22} color={theme.colors.text} />
                   </Pressable>
                   <View style={styles.dropdownDivider} />
+                  <Pressable
+                    style={styles.dropdownRow}
+                    onPress={() => {
+                      closeMenu();
+                      setUpdateModalOpen(true);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel="التحقق من التحديثات"
+                  >
+                    <Text style={styles.dropdownActionText}>التحقق من التحديثات</Text>
+                    <Ionicons name="cloud-download-outline" size={22} color={theme.colors.text} />
+                  </Pressable>
+                  <View style={styles.dropdownDivider} />
                   <ThemeToggleRow inMenu />
                   <View style={styles.dropdownDivider} />
                   <Pressable style={styles.dropdownRow} onPress={() => void logout()}>
@@ -307,6 +322,14 @@ export function CoordinatorAppHeader() {
           </View>
         </View>
       </Modal>
+
+      <ManualUpdateModal
+        visible={updateModalOpen}
+        onClose={() => setUpdateModalOpen(false)}
+        apiBase={resolveExpoApiBase()}
+        app="coordinator"
+        currentVersion={appVersion === "—" ? "0.0.0" : appVersion}
+      />
     </>
   );
 }

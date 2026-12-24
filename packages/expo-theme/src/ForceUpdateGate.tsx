@@ -4,6 +4,7 @@ import { AppState, Linking, Modal, Platform, Pressable, Text, View } from "react
 import { SafeAreaView } from "react-native-safe-area-context";
 import {
   downloadAndInstallAndroidApk,
+  openAndroidApkInstaller,
   openUnknownSourcesSettings,
   type InAppUpdateProgress
 } from "./inAppUpdate";
@@ -87,6 +88,7 @@ export function ForceUpdateGate({
   const [storeUrl, setStoreUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<InAppUpdateProgress | null>(null);
+  const [localApkUri, setLocalApkUri] = useState<string | null>(null);
 
   const styles = useThemedStyles((t) => ({
     overlay: {
@@ -204,19 +206,65 @@ export function ForceUpdateGate({
   }, [check]);
 
   const startUpdate = async () => {
-    if (!storeUrl || busy) return;
+    if (busy) return;
     setBusy(true);
-    setProgress({
-      phase: "downloading",
-      percent: 0,
-      loadedBytes: 0,
-      totalBytes: 0,
-      message: "جارٍ بدء التحميل..."
-    });
     try {
       if (Platform.OS === "android") {
-        await downloadAndInstallAndroidApk(storeUrl, { onProgress: setProgress });
+        const existing = localApkUri || progress?.localApkUri || null;
+        if (existing) {
+          setProgress({
+            phase: "installing",
+            percent: 100,
+            loadedBytes: 0,
+            totalBytes: 0,
+            message: "جارٍ فتح شاشة التثبيت...",
+            localApkUri: existing
+          });
+          const opened = await openAndroidApkInstaller(existing);
+          if (!opened) {
+            try {
+              await openUnknownSourcesSettings();
+            } catch {
+              /* ignore */
+            }
+            setProgress({
+              phase: "error",
+              percent: 100,
+              loadedBytes: 0,
+              totalBytes: 0,
+              message:
+                "فعّل «السماح» من شاشة الإعدادات التي فُتحت، ثم ارجع واضغط «فتح التثبيت».",
+              localApkUri: existing
+            });
+            return;
+          }
+          setProgress({
+            phase: "done",
+            percent: 100,
+            loadedBytes: 0,
+            totalBytes: 0,
+            message: "اتبع شاشة النظام لإكمال التثبيت",
+            localApkUri: existing
+          });
+          return;
+        }
+        if (!storeUrl) return;
+        setProgress({
+          phase: "downloading",
+          percent: 0,
+          loadedBytes: 0,
+          totalBytes: 0,
+          message: "جارٍ بدء التحميل..."
+        });
+        const result = await downloadAndInstallAndroidApk(storeUrl, {
+          onProgress: (p) => {
+            setProgress(p);
+            if (p.localApkUri) setLocalApkUri(p.localApkUri);
+          }
+        });
+        setLocalApkUri(result.localApkUri);
       } else {
+        if (!storeUrl) return;
         await Linking.openURL(storeUrl);
         setProgress({
           phase: "done",
@@ -228,17 +276,20 @@ export function ForceUpdateGate({
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : "فشل التحديث";
-      setProgress({
+      setProgress((prev) => ({
         phase: "error",
-        percent: 0,
-        loadedBytes: 0,
-        totalBytes: 0,
-        message
-      });
+        percent: prev?.percent ?? 0,
+        loadedBytes: prev?.loadedBytes ?? 0,
+        totalBytes: prev?.totalBytes ?? 0,
+        message,
+        localApkUri: prev?.localApkUri ?? localApkUri
+      }));
     } finally {
       setBusy(false);
     }
   };
+
+  const apkReady = Boolean(localApkUri || progress?.localApkUri);
 
   if (!blocked) return null;
 
@@ -264,7 +315,7 @@ export function ForceUpdateGate({
             </View>
           </View>
           {progress ? <UpdateProgressBar progress={progress} /> : null}
-          {storeUrl ? (
+          {storeUrl || apkReady ? (
             <Pressable
               style={[styles.primaryBtn, busy ? { opacity: 0.75 } : null]}
               onPress={() => void startUpdate()}
@@ -276,22 +327,32 @@ export function ForceUpdateGate({
                     ? "جارٍ فتح التثبيت..."
                     : `جارٍ التحميل ${progress?.percent ?? 0}%`
                   : Platform.OS === "android"
-                    ? "تحديث الآن — تنزيل وتثبيت"
+                    ? apkReady
+                      ? "فتح التثبيت"
+                      : "تحديث الآن — تنزيل وتثبيت"
                     : "تحديث الآن"}
               </Text>
             </Pressable>
           ) : (
             <Text style={styles.hint}>تواصل مع الإدارة لتحميل أحدث نسخة من التطبيق.</Text>
           )}
-          {Platform.OS === "android" && progress?.phase === "error" ? (
-            <Pressable style={styles.linkBtn} onPress={() => void openUnknownSourcesSettings()}>
-              <Text style={styles.linkText}>فتح إعداد السماح بتثبيت التطبيقات</Text>
+          {Platform.OS === "android" && (storeUrl || apkReady) ? (
+            <Pressable
+              style={[styles.primaryBtn, { backgroundColor: theme.colors.surfaceMuted, marginTop: 10 }]}
+              onPress={() => void openUnknownSourcesSettings()}
+              disabled={busy}
+            >
+              <Text style={[styles.primaryBtnText, { color: theme.colors.text }]}>
+                السماح بتثبيت التطبيقات (مطلوب مرة)
+              </Text>
             </Pressable>
           ) : null}
-          {storeUrl ? (
+          {storeUrl || apkReady ? (
             <Text style={styles.hint}>
               {Platform.OS === "android"
-                ? "يتم التنزيل داخل التطبيق ثم يفتح مثبّت النظام تلقائيًا. وافق على التثبيت عند ظهور الشاشة."
+                ? apkReady
+                  ? "إن لم تظهر شاشة التثبيت: اسمح بتثبيت التطبيقات من هذا المصدر ثم اضغط «فتح التثبيت»."
+                  : "يتم التنزيل داخل التطبيق ثم يفتح مثبّت النظام. وافق على التثبيت عند ظهور الشاشة."
                 : "سيتم فتح رابط التحديث المعتمد من الإدارة."}
             </Text>
           ) : null}

@@ -77,9 +77,9 @@ export async function startDriverBackgroundLocation(trip: boolean): Promise<bool
 
     await Location.startLocationUpdatesAsync(DRIVER_BACKGROUND_LOCATION_TASK, {
       accuracy: Location.Accuracy.BestForNavigation,
-      timeInterval: trip ? 1_500 : 2_000,
-      // أثناء الرحلة نقاط أدق؛ التطبيق يصفّي محليًا كل ~10م
-      distanceInterval: trip ? 5 : 8,
+      timeInterval: trip ? 1_000 : 2_000,
+      // أثناء الرحلة نأخذ عينات زمنية ثم نُسقط الاهتزاز محلياً حتى يظهر المسار الحقيقي.
+      distanceInterval: trip ? 0 : 8,
       pausesUpdatesAutomatically: false,
       showsBackgroundLocationIndicator: true,
       foregroundService: {

@@ -16,8 +16,10 @@ export const accountingRouter = Router();
  */
 accountingRouter.get("/report", requireAuth, requireRole("ADMIN"), accountingController.report);
 accountingRouter.get("/report/export.xlsx", requireAuth, requireRole("ADMIN"), accountingController.exportXlsx);
+accountingRouter.get("/compensations/export.xlsx", requireAuth, requireRole("ADMIN"), accountingController.exportDriverCompensationsXlsx);
 accountingRouter.get("/compensations", requireAuth, requireRole("ADMIN"), accountingController.listDriverCompensations);
 accountingRouter.post("/compensations", requireAuth, requireRole("ADMIN"), accountingController.recordDriverCompensation);
+accountingRouter.get("/fines/export.xlsx", requireAuth, requireRole("ADMIN"), accountingController.exportDriverFinesXlsx);
 accountingRouter.get("/fines", requireAuth, requireRole("ADMIN"), accountingController.listDriverFines);
 accountingRouter.post("/fines", requireAuth, requireRole("ADMIN"), accountingController.recordDriverFine);
 accountingRouter.post("/fines/settle", requireAuth, requireRole("ADMIN"), accountingController.settleDriverFine);

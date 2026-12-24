@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowRight, Bell } from "lucide-react";
+import { TopupPaymentMethodField } from "../../../../components/topup-payment-method-field";
 import { ConfirmModal } from "../../../../components/confirm-modal";
 import { DriverCompensationsModal } from "../../../../components/driver-compensations-modal";
 import { DriverFinesModal } from "../../../../components/driver-fines-modal";
@@ -14,6 +15,7 @@ import {
   type DriverSettlementInvoice,
   type EmployeeProfile,
   type FinanceOrderRow,
+  type PrepaidTopupMethod,
   type FinanceOrderStatus,
   type FinancePaymentStatus,
   type VehicleKind
@@ -150,6 +152,7 @@ export default function EmployeeDetailPage() {
   const [topupOpen, setTopupOpen] = useState(false);
   const [topupAmount, setTopupAmount] = useState("");
   const [topupNotes, setTopupNotes] = useState("");
+  const [topupPaymentMethod, setTopupPaymentMethod] = useState<PrepaidTopupMethod | "">("");
   const [topupSaving, setTopupSaving] = useState(false);
   const [finesLedgerOpen, setFinesLedgerOpen] = useState(false);
   const [compensationsLedgerOpen, setCompensationsLedgerOpen] = useState(false);
@@ -387,6 +390,10 @@ export default function EmployeeDetailPage() {
       setError("أدخل مبلغ شحن صالحًا أكبر من صفر.");
       return;
     }
+    if (!topupPaymentMethod) {
+      setError("اختر طريقة الدفع.");
+      return;
+    }
     setTopupSaving(true);
     setError(null);
     setNotice(null);
@@ -394,11 +401,13 @@ export default function EmployeeDetailPage() {
       const result = await api.prepaidTopup(token, {
         driverId,
         amount,
+        paymentMethod: topupPaymentMethod,
         notes: topupNotes.trim() || undefined
       });
       setTopupOpen(false);
       setTopupAmount("");
       setTopupNotes("");
+      setTopupPaymentMethod("");
       setNotice(`تم شحن رصيد السائق. الرصيد الحالي ${formatMoney(result.prepaidCredit)} ل.س.`);
       await loadProfile();
       if (showReport) await loadReport();
@@ -572,7 +581,8 @@ export default function EmployeeDetailPage() {
           profile.driver.vehicleCondition === "OLD" ? "قديمة" : "جديدة",
           profile.driver.vehicleKind ? vehicleKindText[profile.driver.vehicleKind] : null,
           profile.driver.vehicleColor,
-          profile.driver.vehicleNumber ? `لوحة: ${profile.driver.vehicleNumber}` : null
+          profile.driver.vehicleNumber ? `لوحة: ${profile.driver.vehicleNumber}` : null,
+          profile.driver.allowTapAccept ? "استلام بالنقر" : "استلام بالسحب"
         ]
           .filter(Boolean)
           .join(" · ") || "—"
@@ -674,7 +684,16 @@ export default function EmployeeDetailPage() {
                   </button>
                 ) : null}
                 {paymentMode === "PREPAID" ? (
-                  <button type="button" className="btn btn-sm btn-primary" onClick={() => setTopupOpen(true)}>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    onClick={() => {
+                      setTopupAmount("");
+                      setTopupNotes("");
+                      setTopupPaymentMethod("");
+                      setTopupOpen(true);
+                    }}
+                  >
                     شحن رصيد
                   </button>
                 ) : null}
@@ -996,25 +1015,32 @@ export default function EmployeeDetailPage() {
               </button>
             </div>
             <form className="modal-form" onSubmit={submitTopup}>
-              <p className="settings-card__hint">
-                الرصيد الحالي: {remainingCopy.kind === "credit" ? remainingCopy.amountText : "0"} ل.س. الشحن يظهر للسائق
-                كرصيد موجب وينقص مع العمولات حتى 0.
-              </p>
-              <input
-                className="input-styled"
-                value={topupAmount}
-                onChange={(e) => setTopupAmount(e.target.value)}
-                placeholder="مبلغ الشحن"
-                inputMode="decimal"
-                required
-              />
-              <textarea
-                className="input-styled"
-                value={topupNotes}
-                onChange={(e) => setTopupNotes(e.target.value)}
-                placeholder="ملاحظات (اختياري)"
-                rows={3}
-              />
+              <div className="modal-form__scroll">
+                <p className="settings-card__hint">
+                  الرصيد الحالي: {remainingCopy.kind === "credit" ? remainingCopy.amountText : "0"} ل.س. الشحن يظهر للسائق
+                  كرصيد موجب وينقص مع العمولات حتى 0.
+                </p>
+                <input
+                  className="input-styled"
+                  value={topupAmount}
+                  onChange={(e) => setTopupAmount(e.target.value)}
+                  placeholder="مبلغ الشحن"
+                  inputMode="decimal"
+                  required
+                />
+                <TopupPaymentMethodField
+                  name="employee-profile-topup-payment-method"
+                  value={topupPaymentMethod}
+                  onChange={setTopupPaymentMethod}
+                />
+                <textarea
+                  className="input-styled"
+                  value={topupNotes}
+                  onChange={(e) => setTopupNotes(e.target.value)}
+                  placeholder="ملاحظات (اختياري)"
+                  rows={3}
+                />
+              </div>
               <div className="modal-form__actions">
                 <button type="submit" className="btn btn-primary" disabled={topupSaving}>
                   {topupSaving ? "جاري الشحن..." : "شحن الرصيد"}

@@ -42,10 +42,11 @@ import { reverseGeocodePlace, sanitizePlaceName } from "../../shared/reverse-geo
 import { telegramTripFare } from "../telegram/telegram-fare";
 import { snapTripToRoads } from "../../shared/road-route";
 import {
+  cleanTripTrack,
+  finalizeOrderTripPath,
   measureAndSnapTripPath,
   recordTelegramTripPoint,
-  rememberTelegramTrip,
-  replaceOrderPathFromDevice
+  rememberTelegramTrip
 } from "../telegram/trip-track";
 
 const orderIncludeDriverUser = {
@@ -683,6 +684,7 @@ export const ordersService = {
       invoiceSentAt: row.invoiceSentAt?.toISOString() ?? null,
       tripDistanceMeters: row.tripDistanceMeters,
       driverAtCustomerNotifiedAt: row.driverAtCustomerNotifiedAt?.toISOString() ?? null,
+      startedAt: row.startedAt?.toISOString() ?? null,
       coordinatorName: row.coordinator?.user.fullName?.trim() || "—",
       driver: row.driver
         ? {
@@ -1865,7 +1867,7 @@ export const ordersService = {
   async markCustomerBoardedByDriver(
     driverUserId: string,
     orderId: string,
-    point?: { lat?: number; lng?: number; accuracy?: number }
+    point?: { lat?: number; lng?: number; accuracy?: number; speed?: number }
   ) {
     // بدون معاملة تفاعلية طويلة — يقلّل P2028 عند امتلاء مجمع الاتصالات
     const driver = await prisma.driver.findUnique({ where: { userId: driverUserId } });
@@ -1896,7 +1898,8 @@ export const ordersService = {
         await recordTelegramTripPoint(updated.driverId, point.lat, point.lng, {
           orderId: updated.id,
           force: true,
-          accuracy: point.accuracy
+          accuracy: point.accuracy,
+          speed: point.speed
         });
       }
     }
@@ -2081,14 +2084,21 @@ export const ordersService = {
       lat?: number;
       lng?: number;
       accuracy?: number;
+      speed?: number;
       pathMeters?: number;
       pathPoints?: Array<{ lat: number; lng: number; at?: number }>;
     }
   ) {
     const preview = await prisma.order.findFirst({
       where: { id: orderId },
-      select: { driverId: true, source: true, status: true, distanceFare: true }
+      select: { driverId: true, source: true, status: true, distanceFare: true, startedAt: true }
     });
+    if (preview?.status === OrderStatus.STARTED && preview.startedAt) {
+      const waitMs = 3 * 60 * 1000;
+      if (Date.now() - preview.startedAt.getTime() < waitMs) {
+        throw new AppError("انتظر 3 دقائق بعد «تم استلام الزبون» قبل تأكيد التوصيل.", 400);
+      }
+    }
     if (
       preview?.status === OrderStatus.STARTED &&
       preview.driverId &&
@@ -2098,7 +2108,8 @@ export const ordersService = {
       await recordTelegramTripPoint(preview.driverId, point.lat, point.lng, {
         orderId,
         force: true,
-        accuracy: point.accuracy
+        accuracy: point.accuracy,
+        speed: point.speed
       });
     }
 
@@ -2113,21 +2124,8 @@ export const ordersService = {
         (item) => Number.isFinite(item.lat) && Number.isFinite(item.lng)
       );
       const snapped = await measureAndSnapTripPath(orderId, devicePath);
-      const reported = point?.pathMeters;
-      const deviceMeters =
-        reported != null && Number.isFinite(reported) && reported >= 0 && reported <= 200_000
-          ? Math.round(reported)
-          : 0;
-      // مسار الجهاز المحلي أولاً (يعمل بعد انقطاع الشبكة)، وOSRM فقط إن كان قريبًا منه
-      if (deviceMeters > 0 && (devicePath?.length ?? 0) >= 2) {
-        const osrmOk =
-          snapped.meters > 0 &&
-          snapped.meters >= deviceMeters * 0.7 &&
-          snapped.meters <= deviceMeters * 1.2;
-        precomputedTripMeters = osrmOk ? snapped.meters : deviceMeters;
-      } else {
-        precomputedTripMeters = snapped.meters > 0 ? snapped.meters : deviceMeters;
-      }
+      // المسار المنظّف هو المرجع: الوقوف = 0، واهتزاز GPS لا يرفع الأجرة.
+      precomputedTripMeters = snapped.track.length < 2 || snapped.meters <= 0 ? 0 : snapped.meters;
     }
 
     const result = await withDbTransaction(async (tx) => {
@@ -2149,6 +2147,10 @@ export const ordersService = {
 
       if (order.status !== OrderStatus.STARTED) {
         throw new AppError("أكمل «تم استلام الزبون» أولًا ثم «تم توصيل الزبون».", 400);
+      }
+
+      if (order.startedAt && Date.now() - order.startedAt.getTime() < 3 * 60 * 1000) {
+        throw new AppError("انتظر 3 دقائق بعد «تم استلام الزبون» قبل تأكيد التوصيل.", 400);
       }
 
       const setting = await tx.systemSettings.findFirst({ where: { key: "commission" } });
@@ -2263,9 +2265,7 @@ export const ordersService = {
       const devicePathPoints = point?.pathPoints?.filter(
         (item) => Number.isFinite(item.lat) && Number.isFinite(item.lng)
       );
-      if (devicePathPoints && devicePathPoints.length >= 2) {
-        await replaceOrderPathFromDevice(result.driverId, orderId, devicePathPoints);
-      }
+      await finalizeOrderTripPath(result.driverId, orderId, devicePathPoints);
     }
     const promoAmount = toNum(result.discountAmount ?? 0);
     if (promoAmount > 0 && result.driverId) {
@@ -2631,6 +2631,13 @@ export const ordersService = {
       wantDisplaySnap && points.length >= 2
         ? await snapTripToRoads(points.map((p) => ({ lat: p.lat, lng: p.lng })))
         : null;
+    const cleaned = cleanTripTrack(
+      points.map((point) => ({
+        lat: point.lat,
+        lng: point.lng,
+        at: point.recordedAt.getTime()
+      }))
+    );
     const displayPoints =
       snapped && snapped.points.length >= 2
         ? snapped.points.map((point, index) => ({
@@ -2638,10 +2645,12 @@ export const ordersService = {
             lng: point.lng,
             recordedAt: points[Math.min(index, points.length - 1)]!.recordedAt.toISOString()
           }))
-        : points.map((point) => ({
+        : cleaned.map((point, index) => ({
             lat: point.lat,
             lng: point.lng,
-            recordedAt: point.recordedAt.toISOString()
+            recordedAt: new Date(
+              typeof point.at === "number" && Number.isFinite(point.at) ? point.at : Date.now() + index
+            ).toISOString()
           }));
 
     return {

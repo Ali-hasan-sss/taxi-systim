@@ -110,6 +110,7 @@ export const driverTripPointDto = z
     lat: z.number().finite().gte(-90).lte(90).optional(),
     lng: z.number().finite().gte(-180).lte(180).optional(),
     accuracy: z.number().finite().positive().optional(),
+    speed: z.number().finite().nonnegative().optional(),
     pathMeters: z.number().finite().nonnegative().max(200_000).optional(),
     pathPoints: z
       .array(

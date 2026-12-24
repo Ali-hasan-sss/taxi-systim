@@ -16,6 +16,7 @@ import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context"
 import { DriverOrdersSkeleton } from "../../src/components/driver-skeletons";
 import { DriverTabScreen } from "../../src/components/DriverScreenBackground";
 import { DriverOrderCard } from "../../src/components/DriverOrderCard";
+import { SlideToAccept } from "../../src/components/SlideToAccept";
 import { LiveTripMeter } from "../../src/components/LiveTripMeter";
 import { useDriverSocket } from "../../src/driver-socket-context";
 import {
@@ -28,6 +29,7 @@ import {
   driverMarkCustomerBoarded,
   driverNotifyAtCustomer,
   fetchDriverOrderRoom,
+  fetchDriverProfile,
   socketPayloadToDriverOrderRow
 } from "../../src/lib/api";
 import { SOCKET_EVENTS } from "../../src/lib/socket-events";
@@ -51,6 +53,22 @@ function authFailureMessage(msg: string): boolean {
 
 function isEnRouteToCustomer(status: string): boolean {
   return status === "EN_ROUTE_TO_CUSTOMER" || status === "ACCEPTED" || status === "ARRIVED";
+}
+
+const DELIVER_WAIT_MS = 3 * 60 * 1000;
+
+function remainingDeliverWaitMs(startedAt: string | null | undefined, nowMs: number): number {
+  if (!startedAt) return 0;
+  const started = Date.parse(startedAt);
+  if (!Number.isFinite(started)) return 0;
+  return Math.max(0, DELIVER_WAIT_MS - (nowMs - started));
+}
+
+function formatWaitClock(ms: number): string {
+  const totalSec = Math.max(0, Math.ceil(ms / 1000));
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
 }
 
 function formatDistanceAr(meters: number): string {
@@ -112,6 +130,8 @@ export default function DriverOrdersTab() {
   const [arriving, setArriving] = useState(false);
   const [expandedPendingIds, setExpandedPendingIds] = useState<Set<string>>(() => new Set());
   const [cancelFine, setCancelFine] = useState(100);
+  const [allowTapAccept, setAllowTapAccept] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const { socket, myDriverId, socketConnected } = useDriverSocket();
 
   const inProgressRef = useRef<DriverOrderRow | null>(null);
@@ -173,6 +193,13 @@ export default function DriverOrdersTab() {
   }, []);
 
   useEffect(() => {
+    if (inProgress?.status !== "STARTED") return;
+    setNowMs(Date.now());
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [inProgress?.id, inProgress?.status, inProgress?.startedAt]);
+
+  useEffect(() => {
     const tracking = inProgress?.status === "STARTED" ? inProgress.id : null;
     setTelegramTripOrderId(tracking);
   }, [inProgress?.id, inProgress?.status, setTelegramTripOrderId]);
@@ -192,7 +219,11 @@ export default function DriverOrdersTab() {
     else setLoading(true);
     setError(null);
     try {
-      const room = await fetchDriverOrderRoom(session.accessToken);
+      const [room, profile] = await Promise.all([
+        fetchDriverOrderRoom(session.accessToken),
+        fetchDriverProfile(session.accessToken).catch(() => null)
+      ]);
+      if (profile) setAllowTapAccept(Boolean(profile.allowTapAccept));
       for (const timer of takenTimersRef.current.values()) clearTimeout(timer);
       takenTimersRef.current.clear();
       setTakenHighlightIds(new Set());
@@ -432,7 +463,7 @@ export default function DriverOrdersTab() {
     try {
       const point = await readGpsFix();
       const row = await driverMarkCustomerBoarded(session.accessToken, orderId, point);
-      if (row.source === "TELEGRAM" || row.distanceFare) await beginTripOdometer(row.id, point);
+      await beginTripOdometer(row.id, point);
       setInProgress(row);
     } catch (e) {
       const msg = e instanceof Error ? e.message : "تعذر تأكيد الركوب";
@@ -483,6 +514,11 @@ export default function DriverOrdersTab() {
   };
 
   const onComplete = async (orderId: string) => {
+    const waitLeft = remainingDeliverWaitMs(inProgress?.id === orderId ? inProgress.startedAt : null, Date.now());
+    if (waitLeft > 0) {
+      Alert.alert("انتظر قليلاً", `يمكن تأكيد التوصيل بعد ${formatWaitClock(waitLeft)}.`);
+      return;
+    }
     const session = await getDriverSession();
     if (!session?.accessToken) {
       await goToLogin();
@@ -492,7 +528,7 @@ export default function DriverOrdersTab() {
     setError(null);
     try {
       const point = await readGpsFix();
-      if (point) await noteTripMovement(orderId, point.lat, point.lng);
+      if (point) await noteTripMovement(orderId, point.lat, point.lng, Date.now(), { accuracy: point.accuracy, speed: point.speed });
       const pathMeters = await readTripMeters(orderId);
       const pathPoints = await readTripPath(orderId);
       const row = await driverCompleteOrder(session.accessToken, orderId, point, pathMeters, pathPoints);
@@ -725,14 +761,22 @@ export default function DriverOrdersTab() {
       minWidth: 140,
       backgroundColor: t.colors.success,
       paddingVertical: 14,
+      paddingHorizontal: 12,
       borderRadius: 12,
-      alignItems: "center" as const
+      alignItems: "stretch" as const,
+      justifyContent: "center" as const,
+      overflow: "hidden" as const
     },
     btnPrimaryText: {
       color: t.colors.textInverse,
       fontWeight: "800" as const,
       fontSize: 16,
+      width: "100%" as const,
+      textAlign: "center" as const,
       ...rtlText
+    },
+    btnDeliverTextWait: {
+      fontSize: 13
     },
     btnWarning: {
       flex: 1,
@@ -980,6 +1024,8 @@ export default function DriverOrdersTab() {
             }
             if (item.status === "STARTED") {
               const showLiveMeter = item.source === "TELEGRAM" || item.distanceFare === true;
+              const waitLeft = remainingDeliverWaitMs(item.startedAt, nowMs);
+              const deliverLocked = waitLeft > 0;
               return (
                 <DriverOrderCard
                   item={item}
@@ -990,14 +1036,23 @@ export default function DriverOrdersTab() {
                     <View style={styles.footerRow}>
                       {chatBtn(item.id)}
                       <Pressable
-                        style={[styles.btnPrimary, busy && styles.btnDisabled]}
-                        disabled={!!busy}
+                        style={[styles.btnPrimary, (busy || deliverLocked) && styles.btnDisabled]}
+                        disabled={!!busy || deliverLocked}
                         onPress={() => void onComplete(item.id)}
                       >
                       {busy ? (
                         <ActivityIndicator color={theme.colors.textInverse} />
                       ) : (
-                        <Text style={styles.btnPrimaryText}>تم توصيل الزبون</Text>
+                        <Text
+                          style={[styles.btnPrimaryText, deliverLocked && styles.btnDeliverTextWait]}
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                          minimumFontScale={deliverLocked ? 0.62 : 0.8}
+                        >
+                          {deliverLocked
+                            ? `تم توصيل الزبون بعد ${formatWaitClock(waitLeft)}`
+                            : "تم توصيل الزبون"}
+                        </Text>
                       )}
                       </Pressable>
                     </View>
@@ -1014,19 +1069,28 @@ export default function DriverOrdersTab() {
               takenHighlight={takenHighlight}
               footer={
                 <View style={styles.pendingActions}>
-                  <Pressable
-                    style={[styles.btnAccept, (busy || takenHighlight) && styles.btnDisabled]}
-                    disabled={!!busy || takenHighlight}
-                    onPress={() => void onAccept(item.id)}
-                  >
-                    {busy ? (
-                      <ActivityIndicator color={theme.colors.textInverse} />
-                    ) : (
-                      <Text style={styles.btnAcceptText}>
-                        {takenHighlight ? "تم استلامه من سائق آخر" : "استلام الطلب"}
-                      </Text>
-                    )}
-                  </Pressable>
+                  {allowTapAccept ? (
+                    <Pressable
+                      style={[styles.btnAccept, (busy || takenHighlight) && styles.btnDisabled]}
+                      disabled={!!busy || takenHighlight}
+                      onPress={() => void onAccept(item.id)}
+                    >
+                      {busy ? (
+                        <ActivityIndicator color={theme.colors.textInverse} />
+                      ) : (
+                        <Text style={styles.btnAcceptText}>
+                          {takenHighlight ? "تم استلامه من سائق آخر" : "استلام الطلب"}
+                        </Text>
+                      )}
+                    </Pressable>
+                  ) : (
+                    <SlideToAccept
+                      disabled={takenHighlight}
+                      busy={busy}
+                      taken={takenHighlight}
+                      onAccept={() => void onAccept(item.id)}
+                    />
+                  )}
                   <Pressable
                     hitSlop={8}
                     style={({ pressed }) => [styles.detailsLink, pressed && styles.refreshBtnPressed]}

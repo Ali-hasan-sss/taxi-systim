@@ -1,5 +1,6 @@
 import { AppBrandMark, useBranding } from "@taxi/expo-branding";
-import { ThemeToggleRow, useTheme, useThemedStyles } from "@taxi/expo-theme";
+import { resolveExpoApiBase } from "@taxi/expo-api-base";
+import { ManualUpdateModal, ThemeToggleRow, useTheme, useThemedStyles } from "@taxi/expo-theme";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import * as Application from "expo-application";
 import Constants from "expo-constants";
@@ -95,6 +96,7 @@ export function DriverAppHeader() {
     null
   );
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [name, setName] = useState("");
   const [phoneDisplay, setPhoneDisplay] = useState("");
 
@@ -483,6 +485,19 @@ export function DriverAppHeader() {
                     <Ionicons name="bar-chart-outline" size={22} color={theme.colors.text} />
                   </Pressable>
                   <View style={styles.dropdownDivider} />
+                  <Pressable
+                    style={styles.dropdownRow}
+                    onPress={() => {
+                      closeMenu();
+                      setUpdateModalOpen(true);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel="التحقق من التحديثات"
+                  >
+                    <Text style={styles.dropdownActionText}>التحقق من التحديثات</Text>
+                    <Ionicons name="cloud-download-outline" size={22} color={theme.colors.text} />
+                  </Pressable>
+                  <View style={styles.dropdownDivider} />
                   <ThemeToggleRow inMenu />
                   <View style={styles.dropdownDivider} />
                   <Pressable
@@ -505,13 +520,21 @@ export function DriverAppHeader() {
                     <Ionicons name="log-out-outline" size={22} color={theme.colors.danger} />
                   </Pressable>
                   <View style={styles.dropdownDivider} />
-                  <Text style={styles.dropdownVersion}>الإصدار {appVersion}</Text>
+                  <Text style={styles.dropdownVersion}>الإصدار {appVersion} · تحديث المسار ✓</Text>
                 </ScrollView>
               </View>
             ) : null}
           </View>
-        </View>
+        </View> 
       </Modal>
+
+      <ManualUpdateModal
+        visible={updateModalOpen}
+        onClose={() => setUpdateModalOpen(false)}
+        apiBase={resolveExpoApiBase()}
+        app="driver"
+        currentVersion={appVersion === "—" ? "0.0.0" : appVersion}
+      />
     </>
   );
 }

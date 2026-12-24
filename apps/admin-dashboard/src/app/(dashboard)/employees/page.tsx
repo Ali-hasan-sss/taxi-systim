@@ -4,7 +4,8 @@ import Link from "next/link";
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Bell, ChevronDown } from "lucide-react";
-import { api, type Employee, type VehicleCondition, type VehicleKind } from "../../../lib/api";
+import { TopupPaymentMethodField } from "../../../components/topup-payment-method-field";
+import { api, type Employee, type PrepaidTopupMethod, type VehicleCondition, type VehicleKind } from "../../../lib/api";
 import { useDebouncedSearch } from "../../../lib/use-debounced-value";
 import {
   downloadDriversImportTemplate,
@@ -225,11 +226,13 @@ export default function EmployeesPage() {
   const [vehicleColor, setVehicleColor] = useState("");
   const [plateNumber, setPlateNumber] = useState("");
   const [commissionDebtLimit, setCommissionDebtLimit] = useState("");
+  const [allowTapAccept, setAllowTapAccept] = useState(false);
   const [globalDebtLimit, setGlobalDebtLimit] = useState("2000");
   const [paymentMode, setPaymentMode] = useState<"POSTPAID" | "PREPAID">("POSTPAID");
   const [topupDriver, setTopupDriver] = useState<Employee | null>(null);
   const [topupAmount, setTopupAmount] = useState("");
   const [topupNotes, setTopupNotes] = useState("");
+  const [topupPaymentMethod, setTopupPaymentMethod] = useState<PrepaidTopupMethod | "">("");
   const [topupSaving, setTopupSaving] = useState(false);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [moneyForm, setMoneyForm] = useState<{ kind: MoneyFormKind; employee: Employee } | null>(null);
@@ -323,6 +326,7 @@ export default function EmployeesPage() {
     setVehicleColor("");
     setPlateNumber("");
     setCommissionDebtLimit("");
+    setAllowTapAccept(false);
     setShowModal(false);
   };
 
@@ -342,6 +346,7 @@ export default function EmployeesPage() {
       vehicleCondition,
       vehicleColor: vehicleColor.trim() || null,
       plateNumber: plateNumber.trim() || null,
+      allowTapAccept,
       ...(editId && role === "DRIVER" ? { commissionDebtLimit: parsedLimit } : {})
     };
   };
@@ -433,6 +438,7 @@ export default function EmployeesPage() {
     setCommissionDebtLimit(
       d?.commissionDebtLimit == null || d.commissionDebtLimit === "" ? "" : String(d.commissionDebtLimit)
     );
+    setAllowTapAccept(Boolean(d?.allowTapAccept));
     setShowModal(true);
   };
 
@@ -544,6 +550,7 @@ export default function EmployeesPage() {
     setTopupDriver(null);
     setTopupAmount("");
     setTopupNotes("");
+    setTopupPaymentMethod("");
     setTopupSaving(false);
   };
 
@@ -649,12 +656,17 @@ export default function EmployeesPage() {
       setError("أدخل مبلغ شحن صالحًا أكبر من صفر.");
       return;
     }
+    if (!topupPaymentMethod) {
+      setError("اختر طريقة الدفع.");
+      return;
+    }
     setTopupSaving(true);
     setError(null);
     try {
       await api.prepaidTopup(token, {
         driverId: topupDriver.driver.id,
         amount,
+        paymentMethod: topupPaymentMethod,
         notes: topupNotes.trim() || undefined
       });
       resetTopup();
@@ -684,6 +696,9 @@ export default function EmployeesPage() {
       onTopup={() => {
         setOpenMenuId(null);
         setError(null);
+        setTopupAmount("");
+        setTopupNotes("");
+        setTopupPaymentMethod("");
         setTopupDriver(item);
       }}
       onAddDebt={() => openMoneyForm("debt", item)}
@@ -985,6 +1000,21 @@ export default function EmployeesPage() {
                       value={plateNumber}
                       onChange={(e) => setPlateNumber(e.target.value)}
                     />
+                    <label className="settings-field" style={{ gridColumn: "1 / -1" }}>
+                      <span>
+                        <input
+                          type="checkbox"
+                          checked={allowTapAccept}
+                          onChange={(e) => setAllowTapAccept(e.target.checked)}
+                          style={{ marginInlineEnd: 8 }}
+                        />
+                        السماح بالنقر لاستلام الطلب
+                      </span>
+                      <span className="settings-card__hint">
+                        الافتراضي لجميع السائقين: سحب زر الاستلام حتى آخر المسار. عند التفعيل يعود زر «استلام الطلب»
+                        بالنقر لهذا السائق فقط.
+                      </span>
+                    </label>
                   </>
                 ) : null}
               </div>
@@ -1138,25 +1168,32 @@ export default function EmployeesPage() {
               </button>
             </div>
             <form className="modal-form" onSubmit={submitTopup}>
-              <p className="settings-card__hint">
-                الرصيد الحالي: {formatMoney(prepaidCredit(topupDriver.driver?.remainingDebt))} ل.س. الشحن يُخزَّن كعمولة
-                سالبة ويظهر للسائق كرصيد موجب، وينقص مع كل عمولة حتى يصل إلى 0 فيُوقف عن العمل.
-              </p>
-              <input
-                className="input-styled"
-                inputMode="decimal"
-                value={topupAmount}
-                onChange={(e) => setTopupAmount(e.target.value)}
-                placeholder="مبلغ الشحن"
-                required
-              />
-              <textarea
-                className="input-styled"
-                value={topupNotes}
-                onChange={(e) => setTopupNotes(e.target.value)}
-                placeholder="ملاحظات (اختياري)"
-                rows={3}
-              />
+              <div className="modal-form__scroll">
+                <p className="settings-card__hint">
+                  الرصيد الحالي: {formatMoney(prepaidCredit(topupDriver.driver?.remainingDebt))} ل.س. الشحن يُخزَّن كعمولة
+                  سالبة ويظهر للسائق كرصيد موجب، وينقص مع كل عمولة حتى يصل إلى 0 فيُوقف عن العمل.
+                </p>
+                <input
+                  className="input-styled"
+                  inputMode="decimal"
+                  value={topupAmount}
+                  onChange={(e) => setTopupAmount(e.target.value)}
+                  placeholder="مبلغ الشحن"
+                  required
+                />
+                <TopupPaymentMethodField
+                  name="employees-topup-payment-method"
+                  value={topupPaymentMethod}
+                  onChange={setTopupPaymentMethod}
+                />
+                <textarea
+                  className="input-styled"
+                  value={topupNotes}
+                  onChange={(e) => setTopupNotes(e.target.value)}
+                  placeholder="ملاحظات (اختياري)"
+                  rows={3}
+                />
+              </div>
               <div className="modal-form__actions">
                 <button className="btn btn-primary" type="submit" disabled={topupSaving}>
                   {topupSaving ? "جاري الشحن..." : "شحن الرصيد"}

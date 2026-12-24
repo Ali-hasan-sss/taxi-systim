@@ -14,6 +14,7 @@ export type DriverProfilePayload = {
   vehicleColor?: string | null;
   plateNumber?: string | null;
   commissionDebtLimit?: number | null;
+  allowTapAccept?: boolean;
 };
 
 const IN_PROGRESS_ORDER_STATUSES: OrderStatus[] = [
@@ -105,6 +106,7 @@ export const usersService = {
             vehicleColor: true,
             vehicleNumber: true,
             commissionDebtLimit: true,
+            allowTapAccept: true,
             balances: { select: { remainingDebt: true }, take: 1 }
           }
         },
@@ -180,7 +182,8 @@ export const usersService = {
               vehicleKind: dp.vehicleKind ?? null,
               ...(dp.vehicleCondition ? { vehicleCondition: dp.vehicleCondition } : {}),
               vehicleColor: dp.vehicleColor?.trim() || null,
-              vehicleNumber: dp.plateNumber?.trim() || null
+              vehicleNumber: dp.plateNumber?.trim() || null,
+              ...(dp.allowTapAccept !== undefined ? { allowTapAccept: dp.allowTapAccept } : {})
             }
           });
         }
@@ -310,6 +313,7 @@ export const usersService = {
           vehicleColor?: string | null;
           vehicleNumber?: string | null;
           commissionDebtLimit?: number | null;
+          allowTapAccept?: boolean;
         } = {};
         if (dp.vehicleBrand !== undefined) data.vehicleBrand = dp.vehicleBrand?.trim() || null;
         if (dp.vehicleKind !== undefined) data.vehicleKind = dp.vehicleKind;
@@ -317,6 +321,7 @@ export const usersService = {
         if (dp.vehicleColor !== undefined) data.vehicleColor = dp.vehicleColor?.trim() || null;
         if (dp.plateNumber !== undefined) data.vehicleNumber = dp.plateNumber?.trim() || null;
         if (dp.commissionDebtLimit !== undefined) data.commissionDebtLimit = dp.commissionDebtLimit;
+        if (dp.allowTapAccept !== undefined) data.allowTapAccept = dp.allowTapAccept;
         if (Object.keys(data).length > 0) {
           const driver = await prisma.driver.update({
             where: { userId: updated.id },
@@ -420,7 +425,8 @@ export const usersService = {
             vehicleColor: true,
             vehicleNumber: true,
             isOnline: true,
-            isBusy: true
+            isBusy: true,
+            allowTapAccept: true
           }
         },
         coordinator: { select: { id: true } }
@@ -487,7 +493,8 @@ export const usersService = {
             vehicleColor: driver.vehicleColor,
             vehicleNumber: driver.vehicleNumber,
             isOnline: driver.isOnline,
-            isBusy: driver.isBusy
+            isBusy: driver.isBusy,
+            allowTapAccept: driver.allowTapAccept
           }
         : null,
       coordinator: coordinator ? { id: coordinator.id } : null,

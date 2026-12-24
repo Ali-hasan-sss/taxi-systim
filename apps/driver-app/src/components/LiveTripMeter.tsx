@@ -206,7 +206,7 @@ export function LiveTripMeter({ orderId }: Props) {
         </View>
       </View>
       <Text style={styles.hint}>
-        المسار يُرسم على الخريطة ويُحفظ على الجهاز كل ~10م حتى إنهاء التوصيل ثم يُرفع للسيرفر
+        المسار يُحفظ من حركة السيارة الفعلية بعد الاستلام، والوقوف لا يزيد المسافة
       </Text>
       <View style={styles.mapWrap}>
         <WebView

@@ -92,7 +92,7 @@ export const driversService = {
       where: { userId: user.id },
       update: {},
       create: { userId: user.id },
-      select: { id: true, isBusy: true, isOnline: true }
+      select: { id: true, isBusy: true, isOnline: true, allowTapAccept: true }
     });
   },
 

@@ -11,6 +11,7 @@ import {
   recordDriverExtraDebtDto,
   recordDriverFineDto,
   recordPaymentDto,
+  listPrepaidTopupsQueryDto,
   prepaidTopupDto,
   settleDriverBalanceDto,
   settleDriverFineDto,
@@ -75,6 +76,19 @@ export const accountingController = {
     }
   },
 
+  async exportDriverCompensationsXlsx(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const query = listDriverCompensationsQueryDto.parse(req.query);
+      const file = await accountingService.buildDriverCompensationsExportXlsx(query);
+      res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+      res.setHeader("Content-Disposition", buildSafeContentDisposition(file.filename));
+      res.setHeader("Cache-Control", "no-store");
+      res.status(200).end(file.buffer);
+    } catch (err) {
+      next(err);
+    }
+  },
+
   async recordDriverFine(req: AuthRequest, res: Response, next: NextFunction) {
     try {
       const dto = recordDriverFineDto.parse(req.body);
@@ -90,6 +104,19 @@ export const accountingController = {
       const query = listDriverFinesQueryDto.parse(req.query);
       const data = await accountingService.listDriverFines(query);
       res.json(data);
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async exportDriverFinesXlsx(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const query = listDriverFinesQueryDto.parse(req.query);
+      const file = await accountingService.buildDriverFinesExportXlsx(query);
+      res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+      res.setHeader("Content-Disposition", buildSafeContentDisposition(file.filename));
+      res.setHeader("Cache-Control", "no-store");
+      res.status(200).end(file.buffer);
     } catch (err) {
       next(err);
     }
@@ -181,7 +208,7 @@ export const accountingController = {
 
   async listPrepaidTopups(req: AuthRequest, res: Response, next: NextFunction) {
     try {
-      const query = listDriverFinesQueryDto.parse(req.query);
+      const query = listPrepaidTopupsQueryDto.parse(req.query);
       res.json(await accountingService.listPrepaidTopups(query));
     } catch (err) {
       next(err);
@@ -190,7 +217,7 @@ export const accountingController = {
 
   async exportPrepaidTopupsXlsx(req: AuthRequest, res: Response, next: NextFunction) {
     try {
-      const query = listDriverFinesQueryDto.parse(req.query);
+      const query = listPrepaidTopupsQueryDto.parse(req.query);
       const file = await accountingService.buildPrepaidTopupsExportXlsx(query);
       res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
       res.setHeader("Content-Disposition", buildSafeContentDisposition(file.filename));
@@ -208,6 +235,7 @@ export const accountingController = {
         dto.driverId,
         dto.amount,
         req.auth!.userId,
+        dto.paymentMethod,
         dto.notes
       );
       res.status(201).json({ message: "تم شحن رصيد السائق", ...result });

@@ -3,6 +3,8 @@ node_modules
 dist
 .next
 .expo
+.gradle-user
+.build-temp
 .env
 apps/telegram-bot/.local-stop
 apps/telegram-bot/data/learned-places.json

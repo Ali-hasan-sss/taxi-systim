@@ -36,6 +36,8 @@ export interface EmployeeDriverProfile {
   /** null يعني استخدام الحد العام من إعدادات المنصة */
   commissionDebtLimit?: string | number | null;
   remainingDebt?: string | number | null;
+  /** false = سحب للاستلام. true = السماح بالنقر */
+  allowTapAccept?: boolean;
 }
 
 export interface Employee {
@@ -310,10 +312,14 @@ export interface FinanceReportResponse {
   summary: FinanceReportSummary;
 }
 
+export type PrepaidTopupMethod = "OFFICE" | "SHAM_CASH" | "DEBT";
+
 export type PrepaidTopupRow = {
   id: string;
   amount: string;
   notes: string;
+  paymentMethod: PrepaidTopupMethod | null;
+  paymentMethodLabel: string;
   createdAt: string;
   createdByName: string | null;
   driverName: string;
@@ -342,6 +348,7 @@ export interface DriverFineRow {
   createdByName: string | null;
   driverId?: string;
   driverName?: string | null;
+  driverPhone?: string | null;
   isPaid?: boolean;
 }
 
@@ -365,6 +372,7 @@ export interface DriverCompensationRow {
   createdByName: string | null;
   driverId?: string;
   driverName?: string | null;
+  driverPhone?: string | null;
   source?: "promo" | "manual";
   sourceLabel?: string;
   isUsed?: boolean;
@@ -1149,6 +1157,7 @@ export const api = {
         vehicleCondition?: VehicleCondition | null;
         vehicleColor?: string | null;
         plateNumber?: string | null;
+        allowTapAccept?: boolean;
       };
     }
   ) {
@@ -1208,6 +1217,7 @@ export const api = {
         vehicleColor?: string | null;
         plateNumber?: string | null;
         commissionDebtLimit?: number | null;
+        allowTapAccept?: boolean;
       };
     }
   ) {
@@ -1617,6 +1627,27 @@ export const api = {
     return res.json() as Promise<DriverFinesLedger>;
   },
 
+  async downloadDriverFinesExport(
+    accessToken: string,
+    opts?: { driverId?: string; from?: string; to?: string }
+  ): Promise<FinanceExportFile> {
+    const params = new URLSearchParams();
+    if (opts?.driverId) params.set("driverId", opts.driverId);
+    if (opts?.from) params.set("from", opts.from);
+    if (opts?.to) params.set("to", opts.to);
+    const qs = params.toString();
+    const res = await authorizedFetch(
+      `/accounting/fines/export.xlsx${qs ? `?${qs}` : ""}`,
+      { method: "GET" },
+      accessToken
+    );
+    if (!res.ok) throw new Error(await parseErrorMessage(res, "تعذر تصدير سجل الغرامات"));
+    return {
+      blob: await res.blob(),
+      filename: parseDownloadFilename(res, "driver-fines.xlsx")
+    };
+  },
+
   async listDriverCompensations(
     accessToken: string,
     opts?: { driverId?: string; from?: string; to?: string }
@@ -1629,6 +1660,27 @@ export const api = {
     const res = await authorizedFetch(`/accounting/compensations${qs ? `?${qs}` : ""}`, { method: "GET" }, accessToken);
     if (!res.ok) throw new Error(await parseErrorMessage(res, "فشل تحميل سجل التعويضات"));
     return res.json() as Promise<DriverCompensationsLedger>;
+  },
+
+  async downloadDriverCompensationsExport(
+    accessToken: string,
+    opts?: { driverId?: string; from?: string; to?: string }
+  ): Promise<FinanceExportFile> {
+    const params = new URLSearchParams();
+    if (opts?.driverId) params.set("driverId", opts.driverId);
+    if (opts?.from) params.set("from", opts.from);
+    if (opts?.to) params.set("to", opts.to);
+    const qs = params.toString();
+    const res = await authorizedFetch(
+      `/accounting/compensations/export.xlsx${qs ? `?${qs}` : ""}`,
+      { method: "GET" },
+      accessToken
+    );
+    if (!res.ok) throw new Error(await parseErrorMessage(res, "تعذر تصدير سجل التعويضات"));
+    return {
+      blob: await res.blob(),
+      filename: parseDownloadFilename(res, "driver-compensations.xlsx")
+    };
   },
 
   async settleDriverFine(accessToken: string, payload: { fineId: string; notes?: string }) {
@@ -1816,12 +1868,13 @@ export const api = {
 
   async listPrepaidTopups(
     accessToken: string,
-    opts?: { driverId?: string; from?: string; to?: string }
+    opts?: { driverId?: string; from?: string; to?: string; paymentMethod?: PrepaidTopupMethod }
   ) {
     const params = new URLSearchParams();
     if (opts?.driverId) params.set("driverId", opts.driverId);
     if (opts?.from) params.set("from", opts.from);
     if (opts?.to) params.set("to", opts.to);
+    if (opts?.paymentMethod) params.set("paymentMethod", opts.paymentMethod);
     const qs = params.toString();
     const res = await authorizedFetch(`/accounting/prepaid-topups${qs ? `?${qs}` : ""}`, { method: "GET" }, accessToken);
     if (!res.ok) throw new Error(await parseErrorMessage(res, "تعذر تحميل سجل الشحن"));
@@ -1830,12 +1883,13 @@ export const api = {
 
   async downloadPrepaidTopupsExport(
     accessToken: string,
-    opts?: { driverId?: string; from?: string; to?: string }
+    opts?: { driverId?: string; from?: string; to?: string; paymentMethod?: PrepaidTopupMethod }
   ): Promise<FinanceExportFile> {
     const params = new URLSearchParams();
     if (opts?.driverId) params.set("driverId", opts.driverId);
     if (opts?.from) params.set("from", opts.from);
     if (opts?.to) params.set("to", opts.to);
+    if (opts?.paymentMethod) params.set("paymentMethod", opts.paymentMethod);
     const qs = params.toString();
     const res = await authorizedFetch(
       `/accounting/prepaid-topups/export.xlsx${qs ? `?${qs}` : ""}`,
@@ -1851,7 +1905,7 @@ export const api = {
 
   async prepaidTopup(
     accessToken: string,
-    payload: { driverId: string; amount: number; notes?: string }
+    payload: { driverId: string; amount: number; paymentMethod: PrepaidTopupMethod; notes?: string }
   ) {
     const res = await authorizedFetch(
       "/accounting/prepaid-topup",
