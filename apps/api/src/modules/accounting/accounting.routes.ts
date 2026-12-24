@@ -23,6 +23,7 @@ accountingRouter.get("/fines/export.xlsx", requireAuth, requireRole("ADMIN"), ac
 accountingRouter.get("/fines", requireAuth, requireRole("ADMIN"), accountingController.listDriverFines);
 accountingRouter.post("/fines", requireAuth, requireRole("ADMIN"), accountingController.recordDriverFine);
 accountingRouter.post("/fines/settle", requireAuth, requireRole("ADMIN"), accountingController.settleDriverFine);
+accountingRouter.get("/deductions/export.xlsx", requireAuth, requireRole("ADMIN"), accountingController.exportDriverDeductionsXlsx);
 accountingRouter.get("/deductions", requireAuth, requireRole("ADMIN"), accountingController.listDriverDeductions);
 accountingRouter.post("/deductions", requireAuth, requireRole("ADMIN"), accountingController.recordDriverDeduction);
 accountingRouter.post("/payments", requireAuth, requireRole("ADMIN"), accountingController.recordPayment);

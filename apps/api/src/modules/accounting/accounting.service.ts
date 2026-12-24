@@ -295,6 +295,15 @@ function compensationSource(notes: string | null | undefined): "promo" | "manual
   return notes?.includes("عرض من المدير") ? "promo" : "manual";
 }
 
+function ledgerMoney(value: Prisma.Decimal | number | null | undefined): string {
+  return toNum(value ?? 0).toFixed(2);
+}
+
+function ledgerAverage(total: number, count: number): string {
+  if (count <= 0) return "0.00";
+  return (total / count).toFixed(2);
+}
+
 function driverCompensationWhere(opts: { fromUtc: Date; toExclusive: Date; driverId?: string | null }): Prisma.FinancialTransactionWhereInput {
   return {
     type: FinancialTransactionType.MANUAL_ADJUSTMENT,
@@ -2006,7 +2015,7 @@ export const accountingService = {
     const ledgerWhere = driverFineLedgerWhere(rangeOpts);
     const unpaidWhere = driverFineWhere(rangeOpts);
 
-    const [rows, aggregate, unpaidAggregate, balance, paymentMode] = await Promise.all([
+    const [rows, aggregate, unpaidAggregate, driverGroups, balance, paymentMode] = await Promise.all([
       prisma.financialTransaction.findMany({
         where: ledgerWhere,
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
@@ -2037,6 +2046,10 @@ export const accountingService = {
         _sum: { amount: true },
         _count: { _all: true }
       }),
+      prisma.financialTransaction.groupBy({
+        by: ["driverId"],
+        where: ledgerWhere
+      }),
       opts.driverId
         ? prisma.driverBalance.findUnique({
             where: { driverId: opts.driverId },
@@ -2060,15 +2073,27 @@ export const accountingService = {
     const prepaid = paymentMode === "PREPAID";
     const leftoverCovered = prepaid && remainingDebt <= 0;
     const unpaidRaw = toNum(unpaidAggregate._sum.amount ?? new Prisma.Decimal(0));
+    const fineCount = aggregate._count._all;
+    const fineTotal = toNum(aggregate._sum.amount ?? new Prisma.Decimal(0));
+    const unpaidCount = prepaid ? 0 : unpaidAggregate._count._all;
+    const unpaidAmount = prepaid ? 0 : unpaidRaw;
 
     return {
       driver,
       from: from ?? null,
       to: to ?? null,
-      totalAmount: toNum(aggregate._sum.amount ?? new Prisma.Decimal(0)).toFixed(2),
-      count: aggregate._count._all,
-      unpaidAmount: prepaid ? "0.00" : unpaidRaw.toFixed(2),
-      unpaidCount: prepaid ? 0 : unpaidAggregate._count._all,
+      totalAmount: fineTotal.toFixed(2),
+      count: fineCount,
+      unpaidAmount: unpaidAmount.toFixed(2),
+      unpaidCount,
+      stats: {
+        driverCount: driverGroups.filter((group) => group.driverId).length,
+        averageAmount: ledgerAverage(fineTotal, fineCount),
+        paidCount: Math.max(0, fineCount - unpaidCount),
+        paidAmount: Math.max(0, fineTotal - unpaidAmount).toFixed(2),
+        unpaidCount,
+        unpaidAmount: unpaidAmount.toFixed(2)
+      },
       rows: rows.map((row, index) => ({
         id: row.id,
         amount: row.amount.toString(),
@@ -2191,7 +2216,10 @@ export const accountingService = {
     };
   },
 
-  async listDriverDeductions(opts: { driverId?: string | null; from?: string | null; to?: string | null }) {
+  async listDriverDeductions(
+    opts: { driverId?: string | null; from?: string | null; to?: string | null },
+    unbounded = false
+  ) {
     let driver: { id: string; fullName: string; phone: string | null } | null = null;
     if (opts.driverId) {
       const row = await prisma.driver.findUnique({
@@ -2209,7 +2237,7 @@ export const accountingService = {
       };
     }
 
-    const from = opts.from?.trim() || undefined;
+    const from = opts.from?.trim() || opts.to?.trim() || undefined;
     const to = opts.to?.trim() || from;
     const range = from && to ? syriaDayRangeUtc(from, to) : null;
     const rangeOpts = {
@@ -2221,11 +2249,11 @@ export const accountingService = {
     const ledgerWhere = driverDeductionLedgerWhere(rangeOpts);
     const unpaidWhere = driverDeductionWhere(rangeOpts);
 
-    const [rows, aggregate, unpaidAggregate, balance, paymentMode] = await Promise.all([
+    const [rows, aggregate, unpaidAggregate, driverGroups, balance, paymentMode] = await Promise.all([
       prisma.financialTransaction.findMany({
         where: ledgerWhere,
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-        take: 300,
+        ...(unbounded ? {} : { take: 1000 }),
         select: {
           id: true,
           amount: true,
@@ -2252,6 +2280,10 @@ export const accountingService = {
         _sum: { amount: true },
         _count: { _all: true }
       }),
+      prisma.financialTransaction.groupBy({
+        by: ["driverId"],
+        where: ledgerWhere
+      }),
       opts.driverId
         ? prisma.driverBalance.findUnique({
             where: { driverId: opts.driverId },
@@ -2274,15 +2306,27 @@ export const accountingService = {
     const prepaid = paymentMode === "PREPAID";
     const leftoverCovered = prepaid && remainingDebt <= 0;
     const unpaidRaw = toNum(unpaidAggregate._sum.amount ?? new Prisma.Decimal(0));
+    const deductionCount = aggregate._count._all;
+    const deductionTotal = toNum(aggregate._sum.amount ?? new Prisma.Decimal(0));
+    const unpaidCount = prepaid ? 0 : unpaidAggregate._count._all;
+    const unpaidAmount = prepaid ? 0 : unpaidRaw;
 
     return {
       driver,
       from: from ?? null,
       to: to ?? null,
-      totalAmount: toNum(aggregate._sum.amount ?? new Prisma.Decimal(0)).toFixed(2),
-      count: aggregate._count._all,
-      unpaidAmount: prepaid ? "0.00" : unpaidRaw.toFixed(2),
-      unpaidCount: prepaid ? 0 : unpaidAggregate._count._all,
+      totalAmount: deductionTotal.toFixed(2),
+      count: deductionCount,
+      unpaidAmount: unpaidAmount.toFixed(2),
+      unpaidCount,
+      stats: {
+        driverCount: driverGroups.filter((group) => group.driverId).length,
+        averageAmount: ledgerAverage(deductionTotal, deductionCount),
+        paidCount: Math.max(0, deductionCount - unpaidCount),
+        paidAmount: Math.max(0, deductionTotal - unpaidAmount).toFixed(2),
+        unpaidCount,
+        unpaidAmount: unpaidAmount.toFixed(2)
+      },
       rows: rows.map((row) => ({
         id: row.id,
         amount: row.amount.toString(),
@@ -2292,6 +2336,7 @@ export const accountingService = {
         createdByName: row.createdByUserId ? creatorById.get(row.createdByUserId) ?? null : null,
         driverId: row.driverId,
         driverName: row.driver?.user.fullName ?? "—",
+        driverPhone: row.driver?.user.phone ?? null,
         isPaid: leftoverCovered || row.referenceId != null
       }))
     };
@@ -2450,7 +2495,7 @@ export const accountingService = {
     const ledgerWhere = driverCompensationLedgerWhere(rangeOpts);
     const unusedWhere = driverCompensationWhere(rangeOpts);
 
-    const [rows, aggregate, unusedAggregate] = await Promise.all([
+    const [rows, aggregate, unusedAggregate, statRows, paymentMode] = await Promise.all([
       prisma.financialTransaction.findMany({
         where: ledgerWhere,
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
@@ -2480,7 +2525,12 @@ export const accountingService = {
         where: unusedWhere,
         _sum: { amount: true },
         _count: { _all: true }
-      })
+      }),
+      prisma.financialTransaction.findMany({
+        where: ledgerWhere,
+        select: { amount: true, notes: true, referenceId: true, driverId: true }
+      }),
+      getCommissionPaymentMode()
     ]);
 
     const creatorIds = [...new Set(rows.map((r) => r.createdByUserId).filter((id): id is string => !!id))];
@@ -2492,17 +2542,69 @@ export const accountingService = {
           })
         : [];
     const creatorById = new Map(creators.map((u) => [u.id, u.fullName]));
-    const paymentMode = await getCommissionPaymentMode();
     const prepaid = paymentMode === "PREPAID";
+    const compensationCount = aggregate._count._all;
+    const compensationTotal = toNum(aggregate._sum.amount ?? new Prisma.Decimal(0));
+    const driverIds = new Set<string>();
+    let unusedCount = 0;
+    let unusedAmount = 0;
+    let settledCount = 0;
+    let settledAmount = 0;
+    let prepaidCreditCount = 0;
+    let prepaidCreditAmount = 0;
+    let promoCount = 0;
+    let promoAmount = 0;
+    let manualCount = 0;
+    let manualAmount = 0;
+    for (const row of statRows) {
+      const amount = toNum(row.amount);
+      if (row.driverId) driverIds.add(row.driverId);
+      const source = compensationSource(row.notes);
+      const usage = compensationUsage(row.notes, row.referenceId);
+      if (source === "promo") {
+        promoCount += 1;
+        promoAmount += amount;
+      } else {
+        manualCount += 1;
+        manualAmount += amount;
+      }
+      if (prepaid) {
+        if (usage.status !== "promo") {
+          prepaidCreditCount += 1;
+          prepaidCreditAmount += amount;
+        }
+      } else if (!usage.isUsed) {
+        unusedCount += 1;
+        unusedAmount += amount;
+      } else if (usage.status === "used") {
+        settledCount += 1;
+        settledAmount += amount;
+      }
+    }
 
     return {
       driver,
       from: from ?? null,
       to: to ?? null,
-      totalAmount: toNum(aggregate._sum.amount ?? new Prisma.Decimal(0)).toFixed(2),
-      count: aggregate._count._all,
+      totalAmount: compensationTotal.toFixed(2),
+      count: compensationCount,
       unusedAmount: prepaid ? "0.00" : toNum(unusedAggregate._sum.amount ?? new Prisma.Decimal(0)).toFixed(2),
       unusedCount: prepaid ? 0 : unusedAggregate._count._all,
+      stats: {
+        driverCount: driverIds.size,
+        averageAmount: ledgerAverage(compensationTotal, compensationCount),
+        paymentMode,
+        unusedCount: prepaid ? 0 : unusedCount,
+        unusedAmount: prepaid ? "0.00" : unusedAmount.toFixed(2),
+        settledCount,
+        settledAmount: settledAmount.toFixed(2),
+        prepaidCreditCount,
+        prepaidCreditAmount: prepaidCreditAmount.toFixed(2),
+        promoCount,
+        promoAmount: promoAmount.toFixed(2),
+        manualCount,
+        manualAmount: manualAmount.toFixed(2)
+      },
       rows: rows.map((row) => {
         const source = compensationSource(row.notes);
         const usage = compensationUsage(row.notes, row.referenceId);
@@ -4164,7 +4266,7 @@ export const accountingService = {
       ...(opts.paymentMethod ? { paymentMethod: opts.paymentMethod } : {}),
       ...(range ? { createdAt: { gte: range.from, lt: range.toExclusive } } : {})
     };
-    const [rows, aggregate] = await Promise.all([
+    const [rows, aggregate, methodGroups, driverGroups] = await Promise.all([
       prisma.financialTransaction.findMany({
         where,
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
@@ -4183,6 +4285,16 @@ export const accountingService = {
         where,
         _sum: { amount: true },
         _count: { _all: true }
+      }),
+      prisma.financialTransaction.groupBy({
+        by: ["paymentMethod"],
+        where,
+        _sum: { amount: true },
+        _count: { _all: true }
+      }),
+      prisma.financialTransaction.groupBy({
+        by: ["driverId"],
+        where
       })
     ]);
     const creatorIds = [...new Set(rows.map((row) => row.createdByUserId).filter((id): id is string => !!id))];
@@ -4194,11 +4306,47 @@ export const accountingService = {
           })
         : [];
     const creatorById = new Map(creators.map((user) => [user.id, user.fullName]));
+    const topupCount = aggregate._count._all;
+    const topupTotal = toNum(aggregate._sum.amount ?? new Prisma.Decimal(0));
+    const methodStats = new Map(
+      methodGroups.map((group) => [
+        group.paymentMethod ?? "UNSPECIFIED",
+        {
+          count: group._count._all,
+          amount: ledgerMoney(group._sum.amount)
+        }
+      ])
+    );
+    const methods: Array<{
+      method: "OFFICE" | "SHAM_CASH" | "DEBT" | null;
+      label: string;
+      count: number;
+      amount: string;
+    }> = (["OFFICE", "SHAM_CASH", "DEBT"] as const).map((method) => ({
+      method,
+      label: prepaidTopupMethodLabel(method),
+      count: methodStats.get(method)?.count ?? 0,
+      amount: methodStats.get(method)?.amount ?? "0.00"
+    }));
+    const unspecified = methodStats.get("UNSPECIFIED");
+    if (unspecified && unspecified.count > 0) {
+      methods.push({
+        method: null,
+        label: "غير محدد",
+        count: unspecified.count,
+        amount: unspecified.amount
+      });
+    }
     return {
       from: from ?? null,
       to: to ?? null,
-      count: aggregate._count._all,
-      totalAmount: toNum(aggregate._sum.amount ?? new Prisma.Decimal(0)).toFixed(2),
+      count: topupCount,
+      totalAmount: topupTotal.toFixed(2),
+      stats: {
+        driverCount: driverGroups.filter((group) => group.driverId).length,
+        averageAmount: ledgerAverage(topupTotal, topupCount),
+        methods
+      },
       rows: rows.map((row) => ({
         id: row.id,
         amount: row.amount.toString(),
@@ -4350,6 +4498,50 @@ export const accountingService = {
     const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
     const stamp = todaySyriaYmd().replace(/-/g, "");
     return { filename: `سجل-التعويضات-${stamp}.xlsx`, buffer };
+  },
+
+  async buildDriverDeductionsExportXlsx(opts: { driverId?: string | null; from?: string | null; to?: string | null }) {
+    const data = await this.listDriverDeductions(opts, true);
+    const workbook = new ExcelJS.Workbook();
+    workbook.creator = "Taxi Office Admin";
+    workbook.created = new Date();
+    workbook.modified = new Date();
+    const sheet = workbook.addWorksheet("سجل الخصومات", {
+      views: [{ rightToLeft: true, state: "frozen", ySplit: 4 }]
+    });
+    sheet.columns = [
+      { header: "التاريخ", key: "createdAt", width: 22 },
+      { header: "السائق", key: "driverName", width: 24 },
+      { header: "الهاتف", key: "driverPhone", width: 16 },
+      { header: "المبلغ", key: "amount", width: 14 },
+      { header: "السبب", key: "reason", width: 28 },
+      { header: "الحالة", key: "status", width: 14 },
+      { header: "سجّله", key: "createdByName", width: 22 }
+    ];
+    sheet.mergeCells("A1:G1");
+    sheet.getCell("A1").value = "سجل الخصومات";
+    sheet.getCell("A1").font = { bold: true, size: 16 };
+    sheet.mergeCells("A2:G2");
+    sheet.getCell("A2").value =
+      data.from && data.to ? `الفترة: ${data.from} إلى ${data.to}` : "الفترة: كل السجل";
+    sheet.mergeCells("A3:G3");
+    sheet.getCell("A3").value = `عدد الخصومات ${data.count} · المجموع ${data.totalAmount} ل.س`;
+    sheet.getRow(4).values = sheet.columns.map((col) => (typeof col.header === "string" ? col.header : ""));
+    sheet.getRow(4).font = { bold: true };
+    for (const row of data.rows) {
+      sheet.addRow({
+        createdAt: new Date(row.createdAt).toLocaleString("ar-SY", { timeZone: "Asia/Damascus" }),
+        driverName: row.driverName,
+        driverPhone: row.driverPhone ?? "—",
+        amount: Number(row.amount),
+        reason: row.reason || "—",
+        status: row.isPaid ? "مسدد" : "غير مسدد",
+        createdByName: row.createdByName ?? "—"
+      });
+    }
+    const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
+    const stamp = todaySyriaYmd().replace(/-/g, "");
+    return { filename: `سجل-الخصومات-${stamp}.xlsx`, buffer };
   }
 };
 

@@ -13,7 +13,7 @@ import {
 import { isPrepaidTopupMethod, PREPAID_TOPUP_METHOD_OPTIONS, prepaidTopupMethodLabel } from "../../../../lib/prepaid-topup-method";
 
 const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
-type LogTab = "topups" | "compensations" | "fines";
+type LogTab = "topups" | "compensations" | "fines" | "deductions";
 
 function isValidYmd(value: string): boolean {
   return YMD_RE.test(value.trim());
@@ -82,6 +82,7 @@ export default function FinanceLogsPage() {
   const [topupLedger, setTopupLedger] = useState<PrepaidTopupLedger | null>(null);
   const [compensationsLedger, setCompensationsLedger] = useState<DriverCompensationsLedger | null>(null);
   const [finesLedger, setFinesLedger] = useState<DriverFinesLedger | null>(null);
+  const [deductionsLedger, setDeductionsLedger] = useState<DriverFinesLedger | null>(null);
 
   const token = useMemo(() => {
     const raw = typeof window !== "undefined" ? localStorage.getItem("taxi_admin_session") : null;
@@ -156,7 +157,8 @@ export default function FinanceLogsPage() {
     try {
       if (tab === "topups") setTopupLedger(await api.listPrepaidTopups(token, topupOpts));
       else if (tab === "compensations") setCompensationsLedger(await api.listDriverCompensations(token, opts));
-      else setFinesLedger(await api.listDriverFines(token, opts));
+      else if (tab === "fines") setFinesLedger(await api.listDriverFines(token, opts));
+      else setDeductionsLedger(await api.listDriverDeductions(token, opts));
     } catch (err) {
       const message = err instanceof Error ? err.message : "تعذر تحميل السجل";
       if (message === "SESSION_EXPIRED") {
@@ -211,14 +213,18 @@ export default function FinanceLogsPage() {
             })
           : tab === "compensations"
             ? await api.downloadDriverCompensationsExport(token, opts)
-            : await api.downloadDriverFinesExport(token, opts);
+            : tab === "fines"
+              ? await api.downloadDriverFinesExport(token, opts)
+              : await api.downloadDriverDeductionsExport(token, opts);
       downloadBlobFile(file.blob, file.filename);
       setNotice(
         tab === "topups"
           ? "تم تصدير سجل الشحن بصيغة Excel."
           : tab === "compensations"
             ? "تم تصدير سجل التعويضات بصيغة Excel."
-            : "تم تصدير سجل الغرامات بصيغة Excel."
+            : tab === "fines"
+              ? "تم تصدير سجل الغرامات بصيغة Excel."
+              : "تم تصدير سجل الخصومات بصيغة Excel."
       );
     } catch (err) {
       const message = err instanceof Error ? err.message : "تعذر تصدير السجل";
@@ -249,43 +255,57 @@ export default function FinanceLogsPage() {
   };
 
   const title =
-    tab === "topups" ? "سجل شحن الرصيد المسبق" : tab === "compensations" ? "سجل التعويضات" : "سجل الغرامات";
+    tab === "topups"
+      ? "سجل شحن الرصيد المسبق"
+      : tab === "compensations"
+        ? "سجل التعويضات"
+        : tab === "fines"
+          ? "سجل الغرامات"
+          : "سجل الخصومات";
   const emptyText =
     tab === "topups"
       ? "لا توجد عمليات شحن ضمن هذه التصفية."
       : tab === "compensations"
         ? "لا توجد تعويضات ضمن هذه التصفية."
-        : "لا توجد غرامات ضمن هذه التصفية.";
+        : tab === "fines"
+          ? "لا توجد غرامات ضمن هذه التصفية."
+          : "لا توجد خصومات ضمن هذه التصفية.";
   const loadingText =
-    tab === "topups" ? "جاري تحميل سجل الشحن..." : tab === "compensations" ? "جاري تحميل سجل التعويضات..." : "جاري تحميل سجل الغرامات...";
+    tab === "topups"
+      ? "جاري تحميل سجل الشحن..."
+      : tab === "compensations"
+        ? "جاري تحميل سجل التعويضات..."
+        : tab === "fines"
+          ? "جاري تحميل سجل الغرامات..."
+          : "جاري تحميل سجل الخصومات...";
 
   const summaryText = (() => {
-    if (tab === "topups" && topupLedger) {
-      return `${topupLedger.count} عملية · المجموع ${formatMoney(topupLedger.totalAmount)} ل.س${
-        topupLedger.count > topupLedger.rows.length
-          ? ` · الجدول يعرض آخر ${topupLedger.rows.length}، والتصدير يشمل الكل`
-          : ""
-      }`;
-    }
-    if (tab === "compensations" && compensationsLedger) {
-      return `${compensationsLedger.count} تعويض · المجموع ${formatMoney(compensationsLedger.totalAmount)} ل.س${
-        compensationsLedger.count > compensationsLedger.rows.length
-          ? ` · الجدول يعرض آخر ${compensationsLedger.rows.length}، والتصدير يشمل الكل`
-          : ""
-      }`;
-    }
-    if (tab === "fines" && finesLedger) {
-      return `${finesLedger.count} غرامة · المجموع ${formatMoney(finesLedger.totalAmount)} ل.س${
-        finesLedger.count > finesLedger.rows.length
-          ? ` · الجدول يعرض آخر ${finesLedger.rows.length}، والتصدير يشمل الكل`
-          : ""
-      }`;
+    const truncated =
+      tab === "topups" && topupLedger && topupLedger.count > topupLedger.rows.length
+        ? `الجدول يعرض آخر ${topupLedger.rows.length}، والتصدير والإحصائيات يشملان الكل`
+        : tab === "compensations" && compensationsLedger && compensationsLedger.count > compensationsLedger.rows.length
+          ? `الجدول يعرض آخر ${compensationsLedger.rows.length}، والتصدير والإحصائيات يشملان الكل`
+          : tab === "fines" && finesLedger && finesLedger.count > finesLedger.rows.length
+            ? `الجدول يعرض آخر ${finesLedger.rows.length}، والتصدير والإحصائيات يشملان الكل`
+            : tab === "deductions" && deductionsLedger && deductionsLedger.count > deductionsLedger.rows.length
+              ? `الجدول يعرض آخر ${deductionsLedger.rows.length}، والتصدير والإحصائيات يشملان الكل`
+              : "";
+    if (truncated) return truncated;
+    if (
+      (tab === "topups" && topupLedger) ||
+      (tab === "compensations" && compensationsLedger) ||
+      (tab === "fines" && finesLedger) ||
+      (tab === "deductions" && deductionsLedger)
+    ) {
+      return "الأرقام أدناه تتبع التصفية المطبقة";
     }
     return tab === "topups"
       ? "عمليات شحن رصيد السائقين في وضع مسبق الدفع"
       : tab === "compensations"
         ? "تعويضات السائقين مع التصفية حسب التاريخ والسائق"
-        : "غرامات السائقين مع التصفية حسب التاريخ والسائق";
+        : tab === "fines"
+          ? "غرامات السائقين مع التصفية حسب التاريخ والسائق"
+          : "خصومات السائقين مع التصفية حسب التاريخ والسائق";
   })();
 
   const rowsEmpty =
@@ -293,14 +313,155 @@ export default function FinanceLogsPage() {
       ? !topupLedger || topupLedger.rows.length === 0
       : tab === "compensations"
         ? !compensationsLedger || compensationsLedger.rows.length === 0
-        : !finesLedger || finesLedger.rows.length === 0;
+        : tab === "fines"
+          ? !finesLedger || finesLedger.rows.length === 0
+          : !deductionsLedger || deductionsLedger.rows.length === 0;
+
+  const appliedDriverName = useMemo(() => {
+    if (!query.driverId) return "كل السائقين";
+    return driverOptions.find((item) => item.driver?.id === query.driverId)?.fullName ?? "سائق محدد";
+  }, [driverOptions, query.driverId]);
+
+  const appliedPeriod = query.from || query.to
+    ? `${query.from || query.to} إلى ${query.to || query.from}`
+    : "كل الفترات";
+
+  const filterCaption = [
+    `الإحصائيات حسب التصفية المطبقة: ${appliedPeriod}`,
+    appliedDriverName,
+    tab === "topups" ? (query.paymentMethod ? prepaidTopupMethodLabel(query.paymentMethod) : "كل طرق الدفع") : null
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  const statsCards = (() => {
+    if (tab === "topups" && topupLedger) {
+      const methods = topupLedger.stats?.methods ?? [];
+      return [
+        {
+          key: "count",
+          label: "عدد عمليات الشحن",
+          value: String(topupLedger.count),
+          hint: `${topupLedger.stats?.driverCount ?? 0} سائق`
+        },
+        {
+          key: "total",
+          label: "مجموع الشحن",
+          value: `${formatMoney(topupLedger.totalAmount)} ل.س`,
+          hint: `المتوسط ${formatMoney(topupLedger.stats?.averageAmount ?? "0")} ل.س`
+        },
+        ...methods.map((method) => ({
+          key: method.method ?? "unspecified",
+          label: method.label,
+          value: `${formatMoney(method.amount)} ل.س`,
+          hint: `${method.count} عملية`
+        }))
+      ];
+    }
+    if (tab === "compensations" && compensationsLedger) {
+      const stats = compensationsLedger.stats;
+      const prepaid = stats?.paymentMode === "PREPAID";
+      return [
+        {
+          key: "count",
+          label: "عدد التعويضات",
+          value: String(compensationsLedger.count),
+          hint: `${stats?.driverCount ?? 0} سائق`
+        },
+        {
+          key: "total",
+          label: "مجموع التعويضات",
+          value: `${formatMoney(compensationsLedger.totalAmount)} ل.س`,
+          hint: `المتوسط ${formatMoney(stats?.averageAmount ?? "0")} ل.س`
+        },
+        {
+          key: "manual",
+          label: "تعويض إداري",
+          value: `${formatMoney(stats?.manualAmount ?? "0")} ل.س`,
+          hint: `${stats?.manualCount ?? 0} تعويض`
+        },
+        {
+          key: "promo",
+          label: "عرض ترويجي",
+          value: `${formatMoney(stats?.promoAmount ?? "0")} ل.س`,
+          hint: `${stats?.promoCount ?? 0} تعويض`
+        },
+        prepaid
+          ? {
+              key: "credit",
+              label: "مضاف إلى الرصيد",
+              value: `${formatMoney(stats?.prepaidCreditAmount ?? "0")} ل.س`,
+              hint: `${stats?.prepaidCreditCount ?? 0} تعويض`,
+              tone: "ok" as const
+            }
+          : {
+              key: "unused",
+              label: "غير مستخدم",
+              value: `${formatMoney(stats?.unusedAmount ?? compensationsLedger.unusedAmount ?? "0")} ل.س`,
+              hint: `${stats?.unusedCount ?? compensationsLedger.unusedCount ?? 0} تعويض`,
+              tone: "warn" as const
+            },
+        prepaid
+          ? null
+          : {
+              key: "settled",
+              label: "مستخدم في تسديد",
+              value: `${formatMoney(stats?.settledAmount ?? "0")} ل.س`,
+              hint: `${stats?.settledCount ?? 0} تعويض`,
+              tone: "ok" as const
+            }
+      ].filter((card): card is NonNullable<typeof card> => card != null);
+    }
+    const ledger = tab === "fines" ? finesLedger : tab === "deductions" ? deductionsLedger : null;
+    if (!ledger) return [];
+    const noun = tab === "fines" ? "غرامة" : "خصم";
+    const nounPlural = tab === "fines" ? "الغرامات" : "الخصومات";
+    return [
+      {
+        key: "count",
+        label: `عدد ${nounPlural}`,
+        value: String(ledger.count),
+        hint: `${ledger.stats?.driverCount ?? 0} سائق`
+      },
+      {
+        key: "total",
+        label: `مجموع ${nounPlural}`,
+        value: `${formatMoney(ledger.totalAmount)} ل.س`,
+        hint: `المتوسط ${formatMoney(ledger.stats?.averageAmount ?? "0")} ل.س`
+      },
+      {
+        key: "paid",
+        label: "مسدد",
+        value: `${formatMoney(ledger.stats?.paidAmount ?? "0")} ل.س`,
+        hint: `${ledger.stats?.paidCount ?? Math.max(0, ledger.count - (ledger.unpaidCount ?? 0))} ${noun}`,
+        tone: "ok" as const
+      },
+      {
+        key: "unpaid",
+        label: "غير مسدد",
+        value: `${formatMoney(ledger.stats?.unpaidAmount ?? ledger.unpaidAmount ?? "0")} ل.س`,
+        hint: `${ledger.stats?.unpaidCount ?? ledger.unpaidCount ?? 0} ${noun}`,
+        tone: "warn" as const
+      }
+    ];
+  })();
+
+  const statsReady =
+    !loading &&
+    (tab === "topups"
+      ? topupLedger != null
+      : tab === "compensations"
+        ? compensationsLedger != null
+        : tab === "fines"
+          ? finesLedger != null
+          : deductionsLedger != null);
 
   return (
     <div className="dashboard-page finance-page finance-page--topups">
       <section className="card finance-toolbar">
         <div>
           <h2 className="finance-toolbar__title">السجلات</h2>
-          <p className="finance-toolbar__hint">سجل الشحن وسجل التعويضات وسجل الغرامات مع التصفية والتصدير.</p>
+          <p className="finance-toolbar__hint">سجل الشحن وسجل التعويضات وسجل الغرامات وسجل الخصومات مع التصفية والتصدير.</p>
         </div>
         <div className="finance-export-actions">
           <button type="button" className={tab === "topups" ? "btn btn-primary" : "btn btn-ghost"} onClick={() => setTab("topups")}>
@@ -315,6 +476,13 @@ export default function FinanceLogsPage() {
           </button>
           <button type="button" className={tab === "fines" ? "btn btn-primary" : "btn btn-ghost"} onClick={() => setTab("fines")}>
             سجل الغرامات
+          </button>
+          <button
+            type="button"
+            className={tab === "deductions" ? "btn btn-primary" : "btn btn-ghost"}
+            onClick={() => setTab("deductions")}
+          >
+            سجل الخصومات
           </button>
         </div>
       </section>
@@ -430,6 +598,30 @@ export default function FinanceLogsPage() {
           </button>
         </form>
 
+        {statsReady ? (
+          <section className="finance-log-stats" aria-label="إحصائيات السجل">
+            <p className="finance-log-stats__caption">{filterCaption}</p>
+            <div className="finance-log-stats__grid">
+              {statsCards.map((card) => (
+                <article
+                  key={card.key}
+                  className={`finance-log-stats__card${
+                    card.tone === "warn"
+                      ? " finance-log-stats__card--warn"
+                      : card.tone === "ok"
+                        ? " finance-log-stats__card--ok"
+                        : ""
+                  }`}
+                >
+                  <p className="finance-log-stats__label">{card.label}</p>
+                  <p className="finance-log-stats__value">{card.value}</p>
+                  {card.hint ? <p className="finance-log-stats__hint">{card.hint}</p> : null}
+                </article>
+              ))}
+            </div>
+          </section>
+        ) : null}
+
         {loading ? (
           <p className="loading-row">
             <span className="spinner" aria-hidden />
@@ -501,7 +693,7 @@ export default function FinanceLogsPage() {
               </tbody>
             </table>
           </div>
-        ) : finesLedger ? (
+        ) : tab === "fines" && finesLedger ? (
           <div className="table-scroll finance-topup-scroll">
             <table className="data-table finance-topup-table">
               <thead>
@@ -546,6 +738,42 @@ export default function FinanceLogsPage() {
                           </button>
                         )}
                       </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : tab === "deductions" && deductionsLedger ? (
+          <div className="table-scroll finance-topup-scroll">
+            <table className="data-table finance-topup-table">
+              <thead>
+                <tr>
+                  <th>التاريخ</th>
+                  <th>السائق</th>
+                  <th>الهاتف</th>
+                  <th>المبلغ</th>
+                  <th>السبب</th>
+                  <th>الحالة</th>
+                  <th>سجّله</th>
+                </tr>
+              </thead>
+              <tbody>
+                {deductionsLedger.rows.map((row) => {
+                  const paid = Boolean(row.isPaid);
+                  return (
+                    <tr key={row.id}>
+                      <td>{formatDateTime(row.createdAt)}</td>
+                      <td>{row.driverName ?? "—"}</td>
+                      <td>{row.driverPhone ?? "—"}</td>
+                      <td>{formatMoney(row.amount)}</td>
+                      <td>{row.reason}</td>
+                      <td>
+                        <span className={paid ? "finance-fine-status--paid" : "finance-fine-status--unpaid"}>
+                          {paid ? "مسدد" : "غير مسدد"}
+                        </span>
+                      </td>
+                      <td>{row.createdByName ?? "—"}</td>
                     </tr>
                   );
                 })}

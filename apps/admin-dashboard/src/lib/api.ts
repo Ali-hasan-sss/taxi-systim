@@ -326,11 +326,23 @@ export type PrepaidTopupRow = {
   driverPhone: string | null;
 };
 
+export type PrepaidTopupMethodStat = {
+  method: PrepaidTopupMethod | null;
+  label: string;
+  count: number;
+  amount: string;
+};
+
 export type PrepaidTopupLedger = {
   from: string | null;
   to: string | null;
   count: number;
   totalAmount: string;
+  stats?: {
+    driverCount: number;
+    averageAmount: string;
+    methods: PrepaidTopupMethodStat[];
+  };
   rows: PrepaidTopupRow[];
 };
 
@@ -360,6 +372,14 @@ export interface DriverFinesLedger {
   count: number;
   unpaidAmount?: string;
   unpaidCount?: number;
+  stats?: {
+    driverCount: number;
+    averageAmount: string;
+    paidCount: number;
+    paidAmount: string;
+    unpaidCount: number;
+    unpaidAmount: string;
+  };
   rows: DriverFineRow[];
 }
 
@@ -388,6 +408,21 @@ export interface DriverCompensationsLedger {
   count: number;
   unusedAmount?: string;
   unusedCount?: number;
+  stats?: {
+    driverCount: number;
+    averageAmount: string;
+    paymentMode: "PREPAID" | "POSTPAID";
+    unusedCount: number;
+    unusedAmount: string;
+    settledCount: number;
+    settledAmount: string;
+    prepaidCreditCount: number;
+    prepaidCreditAmount: string;
+    promoCount: number;
+    promoAmount: string;
+    manualCount: number;
+    manualAmount: string;
+  };
   rows: DriverCompensationRow[];
 }
 
@@ -1611,6 +1646,27 @@ export const api = {
     const res = await authorizedFetch(`/accounting/deductions${qs ? `?${qs}` : ""}`, { method: "GET" }, accessToken);
     if (!res.ok) throw new Error(await parseErrorMessage(res, "فشل تحميل سجل الخصومات"));
     return res.json() as Promise<DriverFinesLedger>;
+  },
+
+  async downloadDriverDeductionsExport(
+    accessToken: string,
+    opts?: { driverId?: string; from?: string; to?: string }
+  ): Promise<FinanceExportFile> {
+    const params = new URLSearchParams();
+    if (opts?.driverId) params.set("driverId", opts.driverId);
+    if (opts?.from) params.set("from", opts.from);
+    if (opts?.to) params.set("to", opts.to);
+    const qs = params.toString();
+    const res = await authorizedFetch(
+      `/accounting/deductions/export.xlsx${qs ? `?${qs}` : ""}`,
+      { method: "GET" },
+      accessToken
+    );
+    if (!res.ok) throw new Error(await parseErrorMessage(res, "تعذر تصدير سجل الخصومات"));
+    return {
+      blob: await res.blob(),
+      filename: parseDownloadFilename(res, "driver-deductions.xlsx")
+    };
   },
 
   async listDriverFines(

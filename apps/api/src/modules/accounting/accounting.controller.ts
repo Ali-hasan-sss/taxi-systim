@@ -147,6 +147,19 @@ export const accountingController = {
     }
   },
 
+  async exportDriverDeductionsXlsx(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const query = listDriverFinesQueryDto.parse(req.query);
+      const file = await accountingService.buildDriverDeductionsExportXlsx(query);
+      res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+      res.setHeader("Content-Disposition", buildSafeContentDisposition(file.filename));
+      res.setHeader("Cache-Control", "no-store");
+      res.status(200).end(file.buffer);
+    } catch (err) {
+      next(err);
+    }
+  },
+
   async settleDriverFine(req: AuthRequest, res: Response, next: NextFunction) {
     try {
       const dto = settleDriverFineDto.parse(req.body);

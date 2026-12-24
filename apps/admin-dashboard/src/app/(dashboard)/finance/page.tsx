@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ConfirmModal } from "../../../components/confirm-modal";
-import { DriverDeductionsModal } from "../../../components/driver-deductions-modal";
 import { DriverSettlementInvoiceModal } from "../../../components/driver-settlement-invoice-modal";
 import { TopupPaymentMethodField } from "../../../components/topup-payment-method-field";
 import { api, type DriverBalanceRow, type DriverSettlementInvoice, type Employee, type FinanceOrderRow, type FinancePaymentStatus, type FinanceOrderStatus, type PrepaidTopupMethod } from "../../../lib/api";
@@ -172,7 +171,6 @@ export default function FinancePage() {
   const [deductionDriverDropdownOpen, setDeductionDriverDropdownOpen] = useState(false);
   const [deductionAmount, setDeductionAmount] = useState("");
   const [deductionReason, setDeductionReason] = useState("");
-  const [deductionsLedgerOpen, setDeductionsLedgerOpen] = useState(false);
   const [debtModalOpen, setDebtModalOpen] = useState(false);
   const [recordingDebt, setRecordingDebt] = useState(false);
   const [debtDriverId, setDebtDriverId] = useState("");
@@ -1393,16 +1391,10 @@ export default function FinancePage() {
             <p className="finance-summary-card__label">مجموع الغرامات</p>
             <h3 className="finance-summary-card__value">{formatMoney(summary.fineAmount)}</h3>
           </article>
-          <button
-            type="button"
-            className="card finance-summary-card finance-summary-card--clickable"
-            onClick={() => setDeductionsLedgerOpen(true)}
-            aria-label="عرض سجل الخصومات"
-          >
+          <article className="card finance-summary-card">
             <p className="finance-summary-card__label">مجموع الخصومات</p>
             <h3 className="finance-summary-card__value">{formatMoney(summary.deductionAmount ?? "0")}</h3>
-            <p className="finance-summary-card__hint">اضغط لعرض السجل</p>
-          </button>
+          </article>
           </>
         ) : null}
       </section>
@@ -2128,18 +2120,6 @@ export default function FinancePage() {
             </div>
           </div>
         </div>
-      ) : null}
-
-      {deductionsLedgerOpen && token && filters.driverId ? (
-        <DriverDeductionsModal
-          open={deductionsLedgerOpen}
-          token={token}
-          driverId={filters.driverId}
-          from={filters.from}
-          to={filters.to}
-          onClose={() => setDeductionsLedgerOpen(false)}
-          onSessionExpired={handleSessionExpired}
-        />
       ) : null}
 
       {settlementInvoice ? (
