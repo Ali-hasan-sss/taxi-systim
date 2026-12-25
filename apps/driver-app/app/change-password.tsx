@@ -101,11 +101,11 @@ export default function ChangePasswordScreen() {
 
     setSaving(true);
     try {
-      await driverChangePassword(session.accessToken, { currentPassword, newPassword });
       if (shouldLoadExpoPushModule()) {
         const { unregisterDriverPushOnServer } = await import("../src/lib/expo-push");
         await unregisterDriverPushOnServer();
       }
+      await driverChangePassword(session.accessToken, { currentPassword, newPassword });
       await clearDriverSession();
       feedback.success("تم تغيير كلمة المرور. سجّل الدخول بكلمة المرور الجديدة.", "تم التحديث");
       router.replace("/login");

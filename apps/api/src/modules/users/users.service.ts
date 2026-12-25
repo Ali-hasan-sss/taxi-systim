@@ -6,6 +6,7 @@ import { AppError } from "../../shared/app-error";
 import { normalizePhoneDigits } from "../../shared/phone";
 import { scheduleDriverDebtWorkSync } from "../../shared/driver-debt-block";
 import { excludeTelegramCoordinatorUser } from "../telegram/telegram-coordinator";
+import { revokeAllUserSessions } from "../../shared/session-revoke";
 
 export type DriverProfilePayload = {
   vehicleBrand?: string | null;
@@ -298,6 +299,9 @@ export const usersService = {
       data,
       select: { id: true, email: true, fullName: true, phone: true, role: true, isActive: true, createdAt: true }
     });
+    if (passwordHash !== undefined) {
+      await revokeAllUserSessions(userId);
+    }
     if (updated.role === Role.DRIVER) {
       await prisma.driver.upsert({
         where: { userId: updated.id },

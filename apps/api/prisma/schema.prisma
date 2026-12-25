@@ -113,6 +113,8 @@ model User {
   phone          String?        @unique
   role           Role
   isActive       Boolean        @default(true)
+  /** يُزاد عند تغيير كلمة المرور لإبطال كل رموز الدخول السابقة */
+  tokenVersion   Int            @default(0)
   /** إخفاء الموظف من الجداول دون مسح سجلاته المالية */
   deletedAt      DateTime?
   /** رمز Expo Push لجهاز واحد (آخر تسجيل من تطبيق السائق/المنسق) */

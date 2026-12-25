@@ -120,10 +120,6 @@ if (-not $env:JAVA_HOME -or -not (Test-Path $env:JAVA_HOME)) {
 }
 $env:EXPO_PUBLIC_API_URL = if ($env:EXPO_PUBLIC_API_URL) { $env:EXPO_PUBLIC_API_URL } else { "https://taxi.qmenussy.com/api" }
 $env:EXPO_NO_METRO_WORKSPACE_ROOT = "1"
-# Metro/Hermes يستهلكان رام كثير أثناء createBundleReleaseJsAndAssets
-if (-not $env:NODE_OPTIONS) {
-  $env:NODE_OPTIONS = "--max-old-space-size=3072"
-}
 $env:GRADLE_OPTS = if ($env:GRADLE_OPTS) { $env:GRADLE_OPTS } else { "-Dorg.gradle.daemon=false" }
 
 # تجنّب امتلاء C: — cache Gradle والـ temp على قرص المشروع (غالباً D:)
@@ -141,6 +137,14 @@ if ($SingleAbi) {
 }
 
 $ramGb = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB, 0)
+# Metro/Hermes يستهلكان رام كثير أثناء createBundleReleaseJsAndAssets
+if (-not $env:NODE_OPTIONS) {
+  $heapMb = if ($ramGb -gt 0 -and $ramGb -le 8) { 2048 } else { 3072 }
+  $env:NODE_OPTIONS = "--max-old-space-size=$heapMb"
+}
+if ($ramGb -gt 0 -and $ramGb -le 8) {
+  $env:METRO_MAX_WORKERS = "1"
+}
 $abiCount = ($Architectures -split ",").Count
 if ($ramGb -gt 0 -and $ramGb -le 8 -and $abiCount -gt 1 -and -not $SingleAbi) {
   Write-Host "==> RAM ${ramGb}GB + ABI مزدوج غالباً يسبب OOM. التحويل تلقائياً إلى arm64-v8a فقط." -ForegroundColor Yellow
@@ -149,6 +153,16 @@ if ($ramGb -gt 0 -and $ramGb -le 8 -and $abiCount -gt 1 -and -not $SingleAbi) {
 }
 
 Remove-NativeCaches -Root $RepoRoot
+
+$metroCache = Join-Path $buildTemp "metro-cache"
+if (Test-Path $metroCache) {
+  Write-Host "==> Clearing Metro cache on project drive..."
+  Remove-Item -Recurse -Force $metroCache -ErrorAction SilentlyContinue
+}
+$legacyMetroCache = Join-Path $env:LOCALAPPDATA "Temp\metro-cache"
+if (Test-Path $legacyMetroCache) {
+  Remove-Item -Recurse -Force $legacyMetroCache -ErrorAction SilentlyContinue
+}
 
 try {
   Push-Location $AndroidDir

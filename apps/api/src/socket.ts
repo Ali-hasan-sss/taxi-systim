@@ -540,6 +540,25 @@ export function getSocketServer(): Server | null {
   return socketServer;
 }
 
+export async function disconnectSocketsForUser(userId: string) {
+  const io = socketServer;
+  if (!io) return;
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { driver: { select: { id: true } } }
+  });
+  const sockets = await io.fetchSockets();
+  const driverRoom = user?.driver?.id ? `driver:${user.driver.id}` : null;
+  await Promise.all(
+    sockets
+      .filter((remote) => {
+        if (remote.data.coordinatorUserId === userId || remote.data.chatUserId === userId) return true;
+        return driverRoom ? remote.rooms.has(driverRoom) : false;
+      })
+      .map((remote) => remote.disconnect(true))
+  );
+}
+
 export async function disconnectCoordinatorByUserId(io: Server, userId: string) {
   const sockets = await io.fetchSockets();
   await Promise.all(

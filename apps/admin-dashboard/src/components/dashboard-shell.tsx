@@ -1,6 +1,8 @@
 "use client";
 
-import { usePathname } from "next/navigation";
+import { useEffect } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { api } from "../lib/api";
 import { DashboardSidebar } from "./dashboard-sidebar";
 import { DashboardNavbar } from "./dashboard-navbar";
 import { CaptureAlertsBanner } from "./capture-alerts-banner";
@@ -22,6 +24,44 @@ const titles: Record<string, { title: string; subtitle?: string }> = {
 
 export const DashboardShell = ({ children }: { children: React.ReactNode }) => {
   const pathname = usePathname();
+  const router = useRouter();
+
+  useEffect(() => {
+    let cancelled = false;
+    const checkSession = async () => {
+      const raw = localStorage.getItem("taxi_admin_session");
+      if (!raw) {
+        router.replace("/login");
+        return;
+      }
+      try {
+        const token = (JSON.parse(raw) as { accessToken?: string }).accessToken;
+        if (!token) {
+          api.clearSession();
+          router.replace("/login");
+          return;
+        }
+        await api.me(token);
+      } catch (err) {
+        if (!cancelled && err instanceof Error && err.message === "SESSION_EXPIRED") {
+          router.replace("/login");
+        }
+      }
+    };
+    void checkSession();
+    const onFocus = () => {
+      void checkSession();
+    };
+    window.addEventListener("focus", onFocus);
+    const timer = window.setInterval(() => {
+      void checkSession();
+    }, 15000);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", onFocus);
+      window.clearInterval(timer);
+    };
+  }, [router]);
   const isImmersivePage =
     pathname === "/chat" ||
     pathname.startsWith("/chat/") ||

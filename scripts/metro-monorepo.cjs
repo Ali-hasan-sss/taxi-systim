@@ -10,6 +10,11 @@ function packageRootFrom(projectRoot, packageName) {
  */
 function applyMonorepoMetroConfig(config, projectRoot) {
   const monorepoRoot = path.resolve(projectRoot, "../..");
+  const ramGb = require("os").totalmem() / 1024 / 1024 / 1024;
+  // أجهزة 8GB: عامل واحد يقلل انهيار Metro أثناء bundle الإصدار
+  if (ramGb <= 8.5) {
+    config.maxWorkers = 1;
+  }
 
   config.watchFolders = [...new Set([...(config.watchFolders ?? []), monorepoRoot])];
 

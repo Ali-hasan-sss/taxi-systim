@@ -7,6 +7,7 @@ import { prisma } from "../../shared/prisma";
 import { AppError } from "../../shared/app-error";
 import { COORDINATOR_DISABLED_MESSAGE } from "../../shared/auth";
 import { normalizePhoneDigits } from "../../shared/phone";
+import { readTokenVersion, revokeAllUserSessions, SESSION_REVOKED_MESSAGE } from "../../shared/session-revoke";
 
 const FAR_FUTURE = new Date("2099-12-31T23:59:59.999Z");
 
@@ -29,15 +30,15 @@ const refreshTokenDbExpiresAt = (): Date => {
   return new Date(Date.now() + safeDays * 24 * 60 * 60 * 1000);
 };
 
-const signAccess = (userId: string, role: string) => {
+const signAccess = (userId: string, role: string, tokenVersion: number) => {
   const options: SignOptions = {};
   if (!isPermanentSessions()) {
     options.expiresIn = parseExpiresIn(process.env.JWT_ACCESS_EXPIRES, "15m");
   }
-  return jwt.sign({ sub: userId, role }, process.env.JWT_ACCESS_SECRET ?? "change-me", options);
+  return jwt.sign({ sub: userId, role, tv: tokenVersion }, process.env.JWT_ACCESS_SECRET ?? "change-me", options);
 };
 
-const signRefresh = (userId: string, role: string) => {
+const signRefresh = (userId: string, role: string, tokenVersion: number) => {
   const options: SignOptions = {};
   if (!isPermanentSessions()) {
     options.expiresIn = parseExpiresIn(
@@ -45,12 +46,12 @@ const signRefresh = (userId: string, role: string) => {
       "30d"
     );
   }
-  return jwt.sign({ sub: userId, role }, process.env.JWT_REFRESH_SECRET ?? "change-me", options);
+  return jwt.sign({ sub: userId, role, tv: tokenVersion }, process.env.JWT_REFRESH_SECRET ?? "change-me", options);
 };
 
-async function issueTokens(userId: string, role: Role) {
-  const accessToken = signAccess(userId, role);
-  const refreshToken = signRefresh(userId, role);
+async function issueTokens(userId: string, role: Role, tokenVersion: number) {
+  const accessToken = signAccess(userId, role, tokenVersion);
+  const refreshToken = signRefresh(userId, role, tokenVersion);
   const tokenHash = await bcrypt.hash(refreshToken, 10);
   await prisma.refreshToken.create({
     data: {
@@ -96,7 +97,7 @@ export const authService = {
     if (!valid) throw new AppError("Invalid credentials", 401);
     if (!user.isActive) throw new AppError("User is inactive", 403);
 
-    const tokens = await issueTokens(user.id, user.role);
+    const tokens = await issueTokens(user.id, user.role, user.tokenVersion);
     return { ...tokens, user: toPublicUser(user) };
   },
 
@@ -109,7 +110,7 @@ export const authService = {
     if (!valid) throw new AppError("Invalid credentials", 401);
     if (!user.isActive) throw new AppError("User is inactive", 403);
 
-    const tokens = await issueTokens(user.id, user.role);
+    const tokens = await issueTokens(user.id, user.role, user.tokenVersion);
     return { ...tokens, user: toPublicUser(user) };
   },
 
@@ -140,6 +141,7 @@ export const authService = {
     const payload = jwt.verify(refreshToken, process.env.JWT_REFRESH_SECRET ?? "change-me") as {
       sub: string;
       role: Role;
+      tv?: unknown;
     };
     const tokens = await prisma.refreshToken.findMany({
       where: {
@@ -162,13 +164,16 @@ export const authService = {
 
     const user = await prisma.user.findUnique({
       where: { id: payload.sub },
-      select: { id: true, role: true, isActive: true, deletedAt: true }
+      select: { id: true, role: true, isActive: true, deletedAt: true, tokenVersion: true }
     });
     if (!user || !user.isActive || user.deletedAt) {
       throw new AppError(
         user?.role === RoleEnum.COORDINATOR ? COORDINATOR_DISABLED_MESSAGE : "User is inactive",
         403
       );
+    }
+    if (user.tokenVersion !== readTokenVersion(payload.tv)) {
+      throw new AppError(SESSION_REVOKED_MESSAGE, 401);
     }
 
     if (isPermanentSessions()) {
@@ -178,7 +183,7 @@ export const authService = {
       });
     }
 
-    const accessToken = signAccess(user.id, user.role);
+    const accessToken = signAccess(user.id, user.role, user.tokenVersion);
     return { accessToken };
   },
 
@@ -224,16 +229,11 @@ export const authService = {
     if (!valid) throw new AppError("كلمة المرور الحالية غير صحيحة", 400);
 
     const passwordHash = await bcrypt.hash(newPassword, 10);
-    await prisma.$transaction([
-      prisma.user.update({
-        where: { id: userId },
-        data: { passwordHash }
-      }),
-      prisma.refreshToken.updateMany({
-        where: { userId, revokedAt: null },
-        data: { revokedAt: new Date() }
-      })
-    ]);
+    await prisma.user.update({
+      where: { id: userId },
+      data: { passwordHash }
+    });
+    await revokeAllUserSessions(userId);
   },
 
   async setExpoPushToken(userId: string, token: string) {

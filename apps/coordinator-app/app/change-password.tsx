@@ -101,11 +101,11 @@ export default function ChangePasswordScreen() {
 
     setSaving(true);
     try {
-      await coordinatorChangePassword(session.accessToken, { currentPassword, newPassword });
       if (shouldLoadExpoPushModule()) {
         const { unregisterCoordinatorPushOnServer } = await import("../src/lib/expo-push");
         await unregisterCoordinatorPushOnServer();
       }
+      await coordinatorChangePassword(session.accessToken, { currentPassword, newPassword });
       await clearSession();
       feedback.success("تم تغيير كلمة المرور. سجّل الدخول بكلمة المرور الجديدة.", "تم التحديث");
       router.replace("/login");
